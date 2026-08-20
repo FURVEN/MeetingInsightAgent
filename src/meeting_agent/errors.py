@@ -27,4 +27,3 @@ class ReportGenerationError(MeetingAgentError):
 
 class PublishError(MeetingAgentError):
     """Raised when optional publishing fails."""
-

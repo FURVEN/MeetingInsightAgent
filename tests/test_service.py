@@ -13,7 +13,6 @@ from meeting_agent.schemas import (
     RpaTaskBatch,
 )
 from meeting_agent.service import (
-    continue_rpa_analysis,
     run_meeting_agent,
     run_transcript_agent,
 )
@@ -24,11 +23,13 @@ from conftest import FakeOpenAI
 def test_service_converts_known_error_to_result(tmp_path) -> None:
     invalid = tmp_path / "meeting.txt"
     invalid.write_text("not audio", encoding="utf-8")
+    client = FakeOpenAI("", [])
     result = run_meeting_agent(
         str(invalid),
         "meeting.txt",
         settings=Settings(),
-        openai_client=FakeOpenAI("", []),
+        openai_client=client,
+        agent_runner=client,
     )
     assert result.status == PipelineStatus.FAILED
     assert "지원하지 않는 파일 형식" in result.errors[0]
@@ -59,15 +60,17 @@ def test_service_preserves_selected_rpa_template(
         "담당자가 매일 ERP에서 거래내역을 내려받고 은행 자료와 비교합니다. "
         "정상 건은 자동화하고 부분 입금 건은 사람이 확인해야 합니다."
     )
+    client = FakeOpenAI(
+        transcript,
+        [classification, rpa_task_batch, rpa_report, approved_rpa_review],
+    )
     result = run_meeting_agent(
         str(audio),
         "meeting.wav",
         report_template=ReportTemplate.RPA_BUSINESS_ANALYSIS,
         settings=Settings(),
-        openai_client=FakeOpenAI(
-            transcript,
-            [classification, rpa_task_batch, rpa_report, approved_rpa_review],
-        ),
+        openai_client=client,
+        agent_runner=client,
     )
     assert result.status == PipelineStatus.COMPLETED
     assert result.report_template == ReportTemplate.RPA_BUSINESS_ANALYSIS
@@ -88,9 +91,8 @@ def test_existing_transcript_skips_audio_transcription(
 
     result = run_transcript_agent(
         transcript,
-        "meeting.txt",
         settings=Settings(),
-        openai_client=client,
+        agent_runner=client,
     )
 
     assert result.status == PipelineStatus.COMPLETED
@@ -106,7 +108,7 @@ def test_short_existing_transcript_stops_before_llm() -> None:
     result = run_transcript_agent(
         "너무 짧음",
         settings=Settings(min_transcript_length=30),
-        openai_client=client,
+        agent_runner=client,
     )
 
     assert result.status == PipelineStatus.FAILED
@@ -134,7 +136,7 @@ def test_existing_transcript_supports_rpa_batch_without_stt(
         transcript,
         report_template=ReportTemplate.RPA_BUSINESS_ANALYSIS,
         settings=Settings(),
-        openai_client=client,
+        agent_runner=client,
     )
 
     assert result.status == PipelineStatus.COMPLETED

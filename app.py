@@ -9,11 +9,17 @@ from uuid import uuid4
 import streamlit as st
 
 from meeting_agent.config import Settings
-from meeting_agent.errors import InputValidationError
-from meeting_agent.nodes.input_validation import MAX_FILE_BYTES
-from meeting_agent.schemas import PipelineResult, PipelineStatus, QuestionPriority, ReportTemplate
+from meeting_agent.errors import ConfigurationError, InputValidationError
+from meeting_agent.workflows.input_validation import MAX_FILE_BYTES
+from meeting_agent.schemas import (
+    PipelineResult,
+    PipelineStatus,
+    QuestionPriority,
+    ReportTemplate,
+)
 from meeting_agent.service import (
     continue_rpa_analysis,
+    force_publish_to_notion,
     run_meeting_agent,
     run_transcript_agent,
 )
@@ -65,8 +71,6 @@ QUESTION_PRIORITY_LABELS = {
 
 def _init_session() -> None:
     st.session_state.setdefault("pipeline_result", None)
-    st.session_state.setdefault("uploaded_filename", None)
-    st.session_state.setdefault("last_error", None)
 
 
 def _save_upload(uploaded_file: object, upload_dir: Path) -> Path:
@@ -97,9 +101,12 @@ def _show_result(result: PipelineResult) -> None:
 
     for warning in result.warnings:
         st.warning(warning)
+    for error in result.errors:
+        st.error(error)
 
     if result.classification:
-        label = MEETING_TYPE_LABELS[result.classification.meeting_type.value]
+        meeting_type = result.classification.meeting_type.value
+        label = MEETING_TYPE_LABELS.get(meeting_type, meeting_type)
         st.metric("회의 유형", label)
         st.caption(
             f"신뢰도 {result.classification.confidence:.0%} · {result.classification.reason}"
@@ -107,7 +114,9 @@ def _show_result(result: PipelineResult) -> None:
     if result.rpa_task_batch:
         st.metric("분리된 RPA 과제", f"{len(result.rpa_task_batch.tasks)}개")
 
-    report_tab, transcript_tab, metadata_tab = st.tabs([result_name, "전사문", "실행 정보"])
+    report_tab, transcript_tab, metadata_tab = st.tabs(
+        [result_name, "전사문", "실행 정보"]
+    )
     with report_tab:
         if result.report_markdown:
             st.markdown(result.report_markdown)
@@ -118,7 +127,9 @@ def _show_result(result: PipelineResult) -> None:
             )
             if result.report:
                 safe_title = "".join(
-                    char for char in result.report.title if char.isalnum() or char in "-_ "
+                    char
+                    for char in result.report.title
+                    if char.isalnum() or char in "-_ "
                 ).strip()
                 if safe_title:
                     filename = f"{safe_title}.md"
@@ -136,7 +147,12 @@ def _show_result(result: PipelineResult) -> None:
             st.link_button("Notion에서 보기", result.notion_page_url)
 
     with transcript_tab:
-        st.text_area("전사문", result.transcript or "전사문이 없습니다.", height=320, disabled=True)
+        st.text_area(
+            "전사문",
+            result.transcript or "전사문이 없습니다.",
+            height=320,
+            disabled=True,
+        )
 
     with metadata_tab:
         st.json(
@@ -146,16 +162,27 @@ def _show_result(result: PipelineResult) -> None:
                 "report_template": result.report_template.value,
                 "input_mode": result.input_mode.value,
                 "meeting_type": (
-                    result.classification.meeting_type.value if result.classification else None
+                    result.classification.meeting_type.value
+                    if result.classification
+                    else None
                 ),
                 "notion_page_url": result.notion_page_url,
                 "clarification_round": result.clarification_round,
                 "notion_publish_blocked": result.notion_publish_blocked,
+                "notion_publish_overridden": result.notion_publish_overridden,
+                "agent_metrics": [
+                    metric.model_dump(mode="json") for metric in result.agent_metrics
+                ],
                 "rpa_review": (
-                    result.rpa_review.model_dump(mode="json") if result.rpa_review else None
+                    result.rpa_review.model_dump(mode="json")
+                    if result.rpa_review
+                    else None
                 ),
                 "rpa_tasks": (
-                    [task.model_dump(mode="json") for task in result.rpa_task_batch.tasks]
+                    [
+                        task.model_dump(mode="json")
+                        for task in result.rpa_task_batch.tasks
+                    ]
                     if result.rpa_task_batch
                     else None
                 ),
@@ -163,6 +190,13 @@ def _show_result(result: PipelineResult) -> None:
                 "errors": result.errors,
             }
         )
+        if result.agent_metrics:
+            total_duration = sum(metric.duration_ms for metric in result.agent_metrics)
+            total_tokens = sum(metric.total_tokens for metric in result.agent_metrics)
+            st.caption(
+                f"Agent 호출 {len(result.agent_metrics)}회 · 누적 {total_duration / 1000:.1f}초 · "
+                f"총 토큰 {total_tokens:,}"
+            )
 
 
 def _show_rpa_clarification_form(
@@ -196,7 +230,9 @@ def _show_rpa_clarification_form(
                     f"{task_names.get(question.task_id, 'RPA 과제')}"
                 )
                 previous_task_id = question.task_id
-            priority = QUESTION_PRIORITY_LABELS[question.priority]
+            priority = QUESTION_PRIORITY_LABELS.get(
+                question.priority, question.priority.value
+            )
             st.markdown(f"**{index}. [{priority}] {question.question}**")
             st.caption(question.reason)
             answers[question.field] = st.text_area(
@@ -227,10 +263,14 @@ def _show_rpa_clarification_form(
 
 
 def main() -> None:
-    st.set_page_config(page_title="Meeting Insight Agent", page_icon="📝", layout="wide")
+    st.set_page_config(
+        page_title="Meeting Insight Agent", page_icon="📝", layout="wide"
+    )
     _init_session()
     settings = Settings()
-    logging.basicConfig(level=getattr(logging, settings.log_level.upper(), logging.INFO))
+    logging.basicConfig(
+        level=getattr(logging, settings.log_level.upper(), logging.INFO)
+    )
 
     st.title("Meeting Insight Agent")
     st.write("회의 음성 또는 기존 전사문을 선택한 양식에 맞는 분석 문서로 변환합니다.")
@@ -273,14 +313,64 @@ def main() -> None:
                 "음성 전사 모델", value=settings.openai_transcribe_model
             )
 
+        with st.expander("Notion 연결", expanded=False):
+            notion_token = st.text_input(
+                "Notion Integration Token",
+                type="password",
+                placeholder="ntn_...",
+                key="notion_token_input",
+                help="현재 Streamlit 세션에서만 사용하며 파일에 저장하지 않습니다.",
+            )
+            notion_parent_page = st.text_input(
+                "부모 Notion 페이지 URL",
+                placeholder="https://www.notion.so/...",
+                key="notion_parent_page_input",
+                help="생성된 Markdown 페이지가 이 페이지 아래에 추가됩니다.",
+            )
+            session_notion_entered = bool(
+                notion_token.strip() or notion_parent_page.strip()
+            )
+            notion_input_error: str | None = None
+            if session_notion_entered:
+                try:
+                    notion_settings = settings.with_session_notion(
+                        notion_token,
+                        notion_parent_page,
+                    )
+                except ConfigurationError as exc:
+                    notion_settings = settings.with_session_notion(notion_token, "")
+                    notion_input_error = str(exc)
+            else:
+                notion_settings = settings
+
+            if notion_input_error and notion_parent_page.strip():
+                st.warning(notion_input_error)
+            elif notion_settings.notion_available and session_notion_entered:
+                st.success("Notion 게시 준비가 완료되었습니다.")
+
+            if st.button("Notion 입력 지우기", use_container_width=True):
+                for key in (
+                    "notion_token_input",
+                    "notion_parent_page_input",
+                ):
+                    st.session_state.pop(key, None)
+                st.rerun()
+
+            if settings.notion_available and not session_notion_entered:
+                st.caption("화면 입력이 없어 `.env`의 Notion 설정을 사용합니다.")
+            else:
+                st.caption(
+                    "Token과 페이지 URL은 코드·로그·결과 파일에 기록하지 않습니다."
+                )
+
         publish_to_notion = st.checkbox(
             "Notion에 게시",
             value=False,
-            disabled=not settings.notion_available,
+            disabled=not notion_settings.notion_available,
             help=(
-                "Notion 환경 설정이 완료되어야 사용할 수 있습니다."
-                if not settings.notion_available
-                else "회의록 생성 후 Notion 데이터베이스에 게시합니다."
+                "Notion Token과 부모 페이지 URL을 입력해 주세요."
+                if not notion_settings.notion_available
+                else "회의록 Markdown으로 새 하위 페이지를 생성합니다."
             ),
         )
 
@@ -298,7 +388,9 @@ def main() -> None:
             "등장 순서대로 자동 분리하여 각각 분석합니다."
         )
     else:
-        st.caption("회의 개요, 안건, 결정사항, Action Item, 리스크와 미해결 질문을 생성합니다.")
+        st.caption(
+            "회의 개요, 안건, 결정사항, Action Item, 리스크와 미해결 질문을 생성합니다."
+        )
 
     st.subheader("입력 자료")
     input_method = st.radio(
@@ -369,68 +461,102 @@ def main() -> None:
                         chat_model=chat_model,
                         transcribe_model=transcribe_model,
                         report_template=report_template,
-                        settings=settings,
+                        settings=notion_settings,
                     )
-                    source_name = audio_file.name
                 else:
                     if input_method == "전사문 파일" and transcript_file is not None:
                         provided_transcript = decode_transcript_file(
                             transcript_file.getvalue(), transcript_file.name
                         )
-                        source_name = transcript_file.name
                     else:
                         provided_transcript = transcript_text.strip()
-                        source_name = "직접 입력"
                     result = run_transcript_agent(
                         provided_transcript,
-                        source_name,
                         publish_to_notion,
                         progress_callback=progress,
                         api_key=api_key or None,
                         chat_model=chat_model,
                         report_template=report_template,
-                        settings=settings,
+                        settings=notion_settings,
                     )
                 st.session_state.pipeline_result = result
-                st.session_state.uploaded_filename = source_name
-                st.session_state.last_error = result.errors[0] if result.errors else None
-                final_state = "complete" if result.status != PipelineStatus.FAILED else "error"
+                final_state = (
+                    "complete" if result.status != PipelineStatus.FAILED else "error"
+                )
                 final_label = (
                     "추가 정보가 필요합니다."
                     if result.status == PipelineStatus.NEEDS_INPUT
                     else "분석이 완료되었습니다."
                 )
                 status_box.update(
-                    label=final_label if final_state == "complete" else "분석에 실패했습니다.",
+                    label=final_label
+                    if final_state == "complete"
+                    else "분석에 실패했습니다.",
                     state=final_state,
                     expanded=final_state == "error",
                 )
             except InputValidationError as exc:
-                st.session_state.last_error = str(exc)
-                st.error(st.session_state.last_error)
+                st.error(str(exc))
                 status_box.update(label="전사문 파일 확인 필요", state="error")
             except OSError:
-                st.session_state.last_error = "업로드 파일을 읽거나 임시 저장하지 못했습니다."
-                st.error(st.session_state.last_error)
+                st.error("업로드 파일을 읽거나 임시 저장하지 못했습니다.")
                 status_box.update(label="파일 저장 실패", state="error")
             finally:
                 if temp_path and temp_path.exists():
                     try:
                         temp_path.unlink()
                     except OSError:
-                        logging.getLogger(__name__).warning("temporary_upload_cleanup_failed")
+                        logging.getLogger(__name__).warning(
+                            "temporary_upload_cleanup_failed"
+                        )
 
     result = st.session_state.pipeline_result
     if result:
         st.divider()
         st.subheader("분석 결과")
         _show_result(result)
+        if (
+            result.notion_publish_blocked
+            and result.report is not None
+            and result.report_markdown
+            and not result.notion_page_url
+        ):
+            st.subheader("Notion 수동 게시")
+            st.warning(
+                "필수 확인사항 또는 모순이 남아 자동 게시가 차단되었습니다. "
+                "현재 초안을 그대로 게시하려면 아래 내용을 확인해 주세요."
+            )
+            override_confirmed = st.checkbox(
+                "미확인 항목이 남아 있음을 확인했으며, 경고를 무시하고 게시합니다.",
+                key=f"notion-override-confirm-{result.request_id}",
+            )
+            manual_publish = st.button(
+                "경고를 무시하고 Notion에 수동 게시",
+                disabled=(
+                    not notion_settings.notion_available or not override_confirmed
+                ),
+                key=f"notion-override-publish-{result.request_id}",
+                use_container_width=True,
+            )
+            if not notion_settings.notion_available:
+                st.caption("왼쪽에서 Notion Token과 부모 페이지 URL을 입력해 주세요.")
+            if manual_publish:
+                with st.spinner("Notion에 수동 게시하는 중입니다..."):
+                    updated = force_publish_to_notion(
+                        result,
+                        settings=notion_settings,
+                    )
+                st.session_state.pipeline_result = updated
+                st.rerun()
+
         apply_answers, proceed_unknowns, answers = _show_rpa_clarification_form(result)
         if apply_answers or proceed_unknowns:
             if not api_key.strip() and not env_key_available:
                 st.error("왼쪽 API 설정에서 OpenAI API 키를 입력해 주세요.")
             elif apply_answers and not answers:
-                st.warning("답변을 하나 이상 입력하거나 ‘미정으로 계속’을 선택해 주세요.")
+                st.warning(
+                    "답변을 하나 이상 입력하거나 ‘미정으로 계속’을 선택해 주세요."
+                )
             else:
                 status_box = st.status("추가 답변을 반영합니다...", expanded=True)
 
@@ -444,10 +570,12 @@ def main() -> None:
                     progress_callback=resume_progress,
                     api_key=api_key or None,
                     chat_model=chat_model,
-                    settings=settings,
+                    settings=notion_settings,
                 )
                 st.session_state.pipeline_result = updated
-                state = "error" if updated.status == PipelineStatus.FAILED else "complete"
+                state = (
+                    "error" if updated.status == PipelineStatus.FAILED else "complete"
+                )
                 status_box.update(
                     label=(
                         "추가 답변 반영에 실패했습니다."

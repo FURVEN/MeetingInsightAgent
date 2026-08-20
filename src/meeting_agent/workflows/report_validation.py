@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from meeting_agent.schemas import (
     ActionItem,
-    MeetingAgentState,
+    WorkflowState,
     MeetingReport,
     RpaBusinessAnalysisBatch,
     RpaBusinessAnalysisReport,
@@ -49,7 +49,7 @@ def _normalize_action_item(item: ActionItem) -> ActionItem:
 
 
 def _validate_meeting_report(
-    state: MeetingAgentState, report: MeetingReport
+    state: WorkflowState, report: MeetingReport
 ) -> tuple[MeetingReport, list[str]]:
     errors: list[str] = []
 
@@ -141,12 +141,14 @@ def _validate_rpa_report(
     return report.model_copy(update=updates), errors
 
 
-def validate_report(state: MeetingAgentState) -> dict:
+def validate_report(state: WorkflowState) -> dict:
     report = state["report"]
     if isinstance(report, RpaBusinessAnalysisBatch):
         normalized_reports: list[RpaBusinessAnalysisReport] = []
         errors: list[str] = []
-        for segment, task_report in zip(report.task_segments, report.reports, strict=True):
+        for segment, task_report in zip(
+            report.task_segments, report.reports, strict=True
+        ):
             normalized, task_errors = _validate_rpa_report(task_report)
             normalized_reports.append(normalized)
             errors.extend(

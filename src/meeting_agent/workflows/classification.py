@@ -1,40 +1,31 @@
-"""Meeting classification using OpenAI Structured Outputs."""
+"""Workflow step for meeting classification by a specialist agent."""
 
 from __future__ import annotations
 
-from typing import Any
-
 from pydantic import ValidationError
 
-from meeting_agent.config import response_reasoning_options
+from meeting_agent.agents.classifier import create_classifier_agent
+from meeting_agent.agents.runtime import AgentRunner
 from meeting_agent.errors import ClassificationError
-from meeting_agent.prompts import CLASSIFICATION_SYSTEM_PROMPT, classification_input
-from meeting_agent.schemas import MeetingAgentState, MeetingClassification, MeetingType
+from meeting_agent.prompts import classification_input
+from meeting_agent.schemas import MeetingClassification, MeetingType, WorkflowState
 
 
-def _parse_classification(client: Any, model: str, transcript: str) -> MeetingClassification:
-    response = client.responses.parse(
-        model=model,
-        **response_reasoning_options(model),
-        input=[
-            {"role": "system", "content": CLASSIFICATION_SYSTEM_PROMPT},
-            {"role": "user", "content": classification_input(transcript)},
-        ],
-        text_format=MeetingClassification,
+def _parse_classification(
+    runner: AgentRunner, model: str, transcript: str
+) -> MeetingClassification:
+    return runner.run(
+        create_classifier_agent(model),
+        classification_input(transcript),
+        MeetingClassification,
     )
-    parsed = getattr(response, "output_parsed", None)
-    if parsed is None:
-        raise ValueError("구조화된 분류 결과가 없습니다.")
-    if isinstance(parsed, MeetingClassification):
-        return parsed
-    return MeetingClassification.model_validate(parsed)
 
 
-def classify_meeting(state: MeetingAgentState, client: Any, model: str) -> dict:
+def classify_meeting(state: WorkflowState, runner: AgentRunner, model: str) -> dict:
     last_parse_error: Exception | None = None
     for _ in range(2):
         try:
-            classification = _parse_classification(client, model, state["transcript"])
+            classification = _parse_classification(runner, model, state["transcript"])
             return {
                 "classification": classification,
                 "current_step": "classified",

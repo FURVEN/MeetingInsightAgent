@@ -1,9 +1,9 @@
 from __future__ import annotations
 
-from meeting_agent.nodes.report_validation import validate_report
+from meeting_agent.workflows.report_validation import validate_report
 from meeting_agent.schemas import (
     ActionItem,
-    MeetingAgentState,
+    WorkflowState,
     MeetingClassification,
     MeetingReport,
     MeetingType,
@@ -34,12 +34,14 @@ def test_blank_fields_are_reported(classification: MeetingClassification) -> Non
         overview=" ",
         agendas=[""],
         decisions=[],
-        action_items=[ActionItem.model_construct(task="", owner="", due_date="", status="")],
+        action_items=[
+            ActionItem.model_construct(task="", owner="", due_date="", status="")
+        ],
         risks=[],
         open_questions=[],
         keywords=[],
     )
-    state: MeetingAgentState = {"report": invalid, "classification": classification}
+    state: WorkflowState = {"report": invalid, "classification": classification}
     result = validate_report(state)
     assert len(result["validation_errors"]) >= 5
     normalized = result["report"].action_items[0]

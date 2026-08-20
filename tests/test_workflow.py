@@ -1,9 +1,9 @@
 from __future__ import annotations
 
 from meeting_agent.config import Settings
-from meeting_agent.graph import build_graph, route_after_report_validation
 from meeting_agent.schemas import (
-    MeetingAgentState,
+    InputMode,
+    WorkflowState,
     MeetingClassification,
     MeetingReport,
     MeetingType,
@@ -15,6 +15,8 @@ from meeting_agent.schemas import (
     RpaTaskBatch,
     RpaTaskSegment,
 )
+from meeting_agent.workflows import MeetingWorkflow
+from meeting_agent.workflows.report_generation import segment_rpa_tasks
 
 from conftest import FakeOpenAI
 
@@ -29,11 +31,12 @@ def _initial_state(
     audio_path: str,
     publish: bool = False,
     report_template: ReportTemplate = ReportTemplate.MEETING,
-) -> MeetingAgentState:
+) -> WorkflowState:
     return {
         "request_id": "test-request",
         "audio_path": audio_path,
         "original_filename": "meeting.wav",
+        "input_mode": InputMode.AUDIO,
         "publish_to_notion": publish,
         "report_template": report_template,
         "retry_count": 0,
@@ -43,15 +46,30 @@ def _initial_state(
     }
 
 
+def _run(
+    settings: Settings,
+    client: FakeOpenAI,
+    state: WorkflowState,
+    notion_client=None,
+) -> WorkflowState:
+    workflow = MeetingWorkflow(
+        settings,
+        client,
+        client,
+        chat_model=settings.openai_chat_model,
+        transcribe_model=settings.openai_transcribe_model,
+        notion_client=notion_client,
+    )
+    return workflow.run(state)
+
+
 def test_happy_path_reaches_completed(
     tmp_path, classification: MeetingClassification, report: MeetingReport
 ) -> None:
     audio = tmp_path / "meeting.wav"
     audio.write_bytes(b"fake-audio")
     client = FakeOpenAI(TRANSCRIPT, [classification, report])
-    graph = build_graph(Settings(), client)
-
-    result = graph.invoke(_initial_state(str(audio)))
+    result = _run(Settings(), client, _initial_state(str(audio)))
 
     assert result["status"] == PipelineStatus.COMPLETED
     assert result["report_markdown"].startswith("# 신규 서비스 개발 회의")
@@ -62,9 +80,9 @@ def test_invalid_transcript_stops_before_llm(tmp_path) -> None:
     audio = tmp_path / "meeting.wav"
     audio.write_bytes(b"fake-audio")
     client = FakeOpenAI("너무 짧음", [])
-    graph = build_graph(Settings(min_transcript_length=30), client)
-
-    result = graph.invoke(_initial_state(str(audio)))
+    result = _run(
+        Settings(min_transcript_length=30), client, _initial_state(str(audio))
+    )
 
     assert result["status"] == PipelineStatus.FAILED
     assert result["errors"]
@@ -78,9 +96,7 @@ def test_invalid_report_is_revised_once(
     audio.write_bytes(b"fake-audio")
     invalid = report.model_copy(update={"meeting_type": MeetingType.OTHER})
     client = FakeOpenAI(TRANSCRIPT, [classification, invalid, report])
-    graph = build_graph(Settings(max_report_retries=1), client)
-
-    result = graph.invoke(_initial_state(str(audio)))
+    result = _run(Settings(max_report_retries=1), client, _initial_state(str(audio)))
 
     assert result["status"] == PipelineStatus.COMPLETED
     assert result["retry_count"] == 1
@@ -94,18 +110,11 @@ def test_persistently_invalid_report_exits_with_warning(
     audio.write_bytes(b"fake-audio")
     invalid = report.model_copy(update={"meeting_type": MeetingType.OTHER})
     client = FakeOpenAI(TRANSCRIPT, [classification, invalid, invalid])
-    graph = build_graph(Settings(max_report_retries=1), client)
-
-    result = graph.invoke(_initial_state(str(audio)))
+    result = _run(Settings(max_report_retries=1), client, _initial_state(str(audio)))
 
     assert result["status"] == PipelineStatus.COMPLETED_WITH_WARNING
     assert result["retry_count"] == 1
     assert result["report_markdown"]
-
-
-def test_report_route_never_retries_past_limit() -> None:
-    state: MeetingAgentState = {"validation_errors": ["오류"], "retry_count": 1}
-    assert route_after_report_validation(state, max_retries=1) == "warning"
 
 
 def test_notion_failure_preserves_markdown(
@@ -123,12 +132,15 @@ def test_notion_failure_preserves_markdown(
     settings = Settings(
         enable_notion_publish=True,
         notion_token="secret",
-        notion_database_id="database",
+        notion_parent_page_id="372470ae-ac6a-8080-b117-f9c711b09e8a",
     )
     client = FakeOpenAI(TRANSCRIPT, [classification, report])
-    graph = build_graph(settings, client, notion_client=FailingNotion())
-
-    result = graph.invoke(_initial_state(str(audio), publish=True))
+    result = _run(
+        settings,
+        client,
+        _initial_state(str(audio), publish=True),
+        notion_client=FailingNotion(),
+    )
 
     assert result["status"] == PipelineStatus.COMPLETED_WITH_WARNING
     assert result["report_markdown"]
@@ -148,21 +160,21 @@ def test_rpa_template_generates_rpa_analysis(
         TRANSCRIPT,
         [classification, rpa_task_batch, rpa_report, approved_rpa_review],
     )
-    graph = build_graph(Settings(), client)
-
-    result = graph.invoke(
+    result = _run(
+        Settings(),
+        client,
         _initial_state(
             str(audio),
             report_template=ReportTemplate.RPA_BUSINESS_ANALYSIS,
-        )
+        ),
     )
 
     assert result["status"] == PipelineStatus.COMPLETED
     assert isinstance(result["report"], RpaBusinessAnalysisBatch)
     assert len(result["report"].reports) == 1
     assert "## 4. 현행 프로세스 단계" in result["report_markdown"]
-    assert client.responses.calls[1]["text_format"] is RpaTaskBatch
-    assert client.responses.calls[2]["text_format"] is RpaBusinessAnalysisReport
+    assert client.responses.calls[1]["output_type"] is RpaTaskBatch
+    assert client.responses.calls[2]["output_type"] is RpaBusinessAnalysisReport
     assert result["rpa_review"].completeness_score == 95
 
 
@@ -195,7 +207,10 @@ def test_one_transcript_generates_one_report_per_rpa_task(
         ],
     )
     first_report = rpa_report.model_copy(
-        update={"title": "거래내역 다운로드 RPA 분석", "process_name": "거래내역 다운로드"}
+        update={
+            "title": "거래내역 다운로드 RPA 분석",
+            "process_name": "거래내역 다운로드",
+        }
     )
     client = FakeOpenAI(
         TRANSCRIPT,
@@ -208,12 +223,12 @@ def test_one_transcript_generates_one_report_per_rpa_task(
             approved_rpa_review,
         ],
     )
-    graph = build_graph(Settings(), client)
-
-    result = graph.invoke(
+    result = _run(
+        Settings(),
+        client,
         _initial_state(
             str(audio), report_template=ReportTemplate.RPA_BUSINESS_ANALYSIS
-        )
+        ),
     )
 
     assert result["status"] == PipelineStatus.COMPLETED
@@ -223,3 +238,32 @@ def test_one_transcript_generates_one_report_per_rpa_task(
     assert "[T01] 거래내역 다운로드" in result["report_markdown"]
     assert "[T02] 거래내역 대사" in result["report_markdown"]
     assert len(client.responses.calls) == 6
+
+
+def test_rpa_task_segmentation_truncates_over_limit_with_warning() -> None:
+    task_batch = RpaTaskBatch(
+        title="다과제 분석",
+        tasks=[
+            RpaTaskSegment(
+                task_id=f"raw-{index}",
+                order=index,
+                task_name=f"과제 {index}",
+                source_text=f"과제 {index}의 충분한 업무 설명입니다.",
+                segmentation_reason="업무 목적이 다릅니다.",
+            )
+            for index in range(1, 4)
+        ],
+    )
+    client = FakeOpenAI("unused", [task_batch])
+
+    result = segment_rpa_tasks(
+        {"transcript": TRANSCRIPT, "warnings": []},
+        client,
+        "test-model",
+        max_tasks=2,
+    )
+
+    assert [task.task_id for task in result["rpa_task_batch"].tasks] == ["T01", "T02"]
+    assert any(
+        "3개 중" in warning and "2개만" in warning for warning in result["warnings"]
+    )

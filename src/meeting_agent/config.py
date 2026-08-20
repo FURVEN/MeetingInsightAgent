@@ -2,12 +2,48 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
+from urllib.parse import urlparse
 
 from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from meeting_agent.errors import ConfigurationError
+
+
+NOTION_PAGE_ID_PATTERN = re.compile(
+    r"(?i)([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{32})"
+)
+
+
+def normalize_notion_page_id(value: str) -> str:
+    """Extract and normalize a Notion page ID from an ID or copied page URL."""
+
+    candidate = value.strip()
+    if not candidate:
+        raise ConfigurationError("부모 Notion 페이지 URL을 입력해 주세요.")
+
+    search_target = candidate
+    if "://" in candidate:
+        parsed = urlparse(candidate)
+        hostname = (parsed.hostname or "").lower()
+        is_notion_host = hostname in {"notion.so", "notion.com"} or any(
+            hostname.endswith(f".{domain}") for domain in ("notion.so", "notion.com")
+        )
+        if parsed.scheme not in {"http", "https"} or not is_notion_host:
+            raise ConfigurationError("Notion 페이지 URL 형식을 확인해 주세요.")
+        search_target = parsed.path
+
+    matches = NOTION_PAGE_ID_PATTERN.findall(search_target)
+    if not matches:
+        raise ConfigurationError("Notion 페이지 URL에서 Page ID를 찾지 못했습니다.")
+
+    compact = matches[-1].replace("-", "").lower()
+    return (
+        f"{compact[:8]}-{compact[8:12]}-{compact[12:16]}-"
+        f"{compact[16:20]}-{compact[20:]}"
+    )
 
 
 class Settings(BaseSettings):
@@ -26,14 +62,13 @@ class Settings(BaseSettings):
 
     enable_notion_publish: bool = False
     notion_token: SecretStr | None = None
-    notion_database_id: str | None = None
-    notion_data_source_id: str | None = None
-    notion_title_property: str = "Name"
+    notion_parent_page_id: str | None = None
 
     max_report_retries: int = Field(default=1, ge=0, le=3)
     max_clarification_rounds: int = Field(default=2, ge=1, le=3)
     max_rpa_tasks: int = Field(default=10, ge=1, le=30)
     min_transcript_length: int = Field(default=30, ge=1)
+    openai_timeout_seconds: float = Field(default=120.0, ge=10.0, le=600.0)
     log_level: str = "INFO"
     upload_dir: Path = Path("work/uploads")
 
@@ -61,6 +96,26 @@ class Settings(BaseSettings):
         if not value:
             raise ConfigurationError("음성 전사 모델 이름을 입력해 주세요.")
         return value
+
+    def with_session_notion(
+        self,
+        token: str,
+        parent_page: str,
+    ) -> "Settings":
+        """Return a request-scoped copy using credentials entered in the UI."""
+
+        clean_token = token.strip()
+        clean_parent_page_id = (
+            normalize_notion_page_id(parent_page) if parent_page.strip() else None
+        )
+        return self.model_copy(
+            update={
+                "enable_notion_publish": bool(clean_token and clean_parent_page_id),
+                "notion_token": SecretStr(clean_token) if clean_token else None,
+                "notion_parent_page_id": clean_parent_page_id,
+            }
+        )
+
     @property
     def notion_available(self) -> bool:
         """Whether optional Notion publishing has all required settings."""
@@ -69,27 +124,15 @@ class Settings(BaseSettings):
             self.enable_notion_publish
             and self.notion_token
             and self.notion_token.get_secret_value().strip()
-            and (
-                (self.notion_data_source_id and self.notion_data_source_id.strip())
-                or (self.notion_database_id and self.notion_database_id.strip())
-            )
+            and self.notion_parent_page_id
+            and self.notion_parent_page_id.strip()
         )
 
     @property
     def notion_parent(self) -> dict[str, str]:
-        if self.notion_data_source_id and self.notion_data_source_id.strip():
+        if self.notion_parent_page_id and self.notion_parent_page_id.strip():
             return {
-                "type": "data_source_id",
-                "data_source_id": self.notion_data_source_id.strip(),
+                "type": "page_id",
+                "page_id": self.notion_parent_page_id.strip(),
             }
-        if self.notion_database_id and self.notion_database_id.strip():
-            return {"database_id": self.notion_database_id.strip()}
         return {}
-
-
-def response_reasoning_options(model: str) -> dict[str, dict[str, str]]:
-    """Preserve the previous non-reasoning baseline on GPT-5.6 models."""
-
-    if model.strip().lower().startswith("gpt-5.6"):
-        return {"reasoning": {"effort": "none"}}
-    return {}

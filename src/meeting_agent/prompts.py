@@ -71,7 +71,19 @@ RPA_ENRICH_SYSTEM_PROMPT = """당신은 사용자의 추가 답변을 기존 RPA
 수정된 전체 RPA 업무분석서를 요청된 구조화 출력 스키마로 반환하세요."""
 
 
+CLASSIFICATION_MAX_CHARS = 4_000
+
+
 def classification_input(transcript: str) -> str:
+    sampled_transcript = transcript
+    sampling_note = ""
+    if len(transcript) > CLASSIFICATION_MAX_CHARS:
+        head_chars = 3_000
+        tail_chars = CLASSIFICATION_MAX_CHARS - head_chars
+        sampled_transcript = f"{transcript[:head_chars]}\n...[분류용 전사문 중략]...\n{transcript[-tail_chars:]}"
+        sampling_note = (
+            "전사문이 길어 회의 유형 분류에는 시작 부분과 끝부분만 사용했습니다.\n"
+        )
     return f"""다음 전사문을 분류하세요.
 
 허용 유형:
@@ -82,8 +94,8 @@ def classification_input(transcript: str) -> str:
 - interview: 인터뷰 또는 면담
 - other: 기타
 
-<transcript>
-{transcript}
+{sampling_note}<transcript>
+{sampled_transcript}
 </transcript>"""
 
 
@@ -98,27 +110,7 @@ def report_input(transcript: str, classification: MeetingClassification) -> str:
 </transcript>"""
 
 
-def rpa_analysis_input(transcript: str, classification: MeetingClassification) -> str:
-    return f"""다음 회의 또는 인터뷰 전사문을 일반적인 RPA 업무분석 양식으로 정리하세요.
-
-회의 유형: {classification.meeting_type.value}
-분류 근거: {classification.reason}
-
-분석 원칙:
-1. 현재 사람이 수행하는 실제 업무 순서를 단계별로 작성합니다.
-2. 각 단계의 담당 역할, 행동, 시스템, 입력과 출력을 구분합니다.
-3. 업무 규칙과 정상 흐름을 벗어나는 예외를 분리합니다.
-4. 자동화 대상과 제외 대상을 구분합니다.
-5. 처리 빈도, 월 처리량, 건당 시간은 전사문에 명시된 경우에만 기록합니다.
-6. 자동화 가능성은 높음, 중간, 낮음, 검토 필요 중 하나로 평가합니다.
-7. 실제 참고 문서나 회사 내부 정보를 추측하거나 재현하지 않습니다.
-
-<transcript>
-{transcript}
-</transcript>"""
-
-
-def rpa_task_segmentation_input(transcript: str) -> str:
+def rpa_task_segmentation_input(transcript: str, max_tasks: int) -> str:
     return f"""다음 RPA 인터뷰 또는 설명 전사문에서 전체 과제를 빠짐없이 분리하세요.
 
 분리 기준:
@@ -126,6 +118,7 @@ def rpa_task_segmentation_input(transcript: str) -> str:
 2. 업무 목적·시작 조건·결과물·담당 역할이 달라지면 별도 과제인지 검토합니다.
 3. 한 과제 안의 세부 처리 단계와 예외는 같은 과제로 유지합니다.
 4. 과제명은 원문 표현을 우선하고, 없으면 목적을 짧게 요약합니다.
+5. 중요도와 등장 순서를 고려해 최대 {max_tasks}개 과제만 반환합니다.
 
 <transcript>
 {transcript}

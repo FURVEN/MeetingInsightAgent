@@ -1,2 +1,1 @@
 """Optional external-service adapters."""
-

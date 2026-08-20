@@ -48,6 +48,20 @@ class FakeOpenAI:
         self.responses = FakeResponses(responses)
         self.audio = SimpleNamespace(transcriptions=FakeTranscriptions(transcript))
 
+    def run(self, agent, prompt: str, output_type):
+        """Implement the same narrow contract as the production AgentRunner."""
+
+        response = self.responses.parse(
+            agent_name=agent.name,
+            model=agent.model,
+            prompt=prompt,
+            output_type=output_type,
+        )
+        value = response.output_parsed
+        if isinstance(value, output_type):
+            return value
+        return output_type.model_validate(value)
+
 
 @pytest.fixture
 def classification() -> MeetingClassification:
@@ -113,7 +127,9 @@ def rpa_report() -> RpaBusinessAnalysisReport:
         security_considerations=["금융정보 접근 권한 확인"],
         dependencies=["RPA 계정 발급"],
         open_questions=["부분 입금 판단 기준 확인"],
-        action_items=[ActionItem(task="예외 유형 정리", owner="김담당", due_date="금요일")],
+        action_items=[
+            ActionItem(task="예외 유형 정리", owner="김담당", due_date="금요일")
+        ],
     )
 
 

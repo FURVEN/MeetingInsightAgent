@@ -5,13 +5,13 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "meeting-insight-agent"
 version = "0.1.0"
-description = "회의 음성을 구조화된 회의록으로 변환하는 LangGraph 기반 PoC"
+description = "회의 음성과 전사문을 구조화된 분석 문서로 변환하는 OpenAI Agents SDK 기반 PoC"
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
-    "langgraph",
-    "notion-client",
-    "openai",
+    "notion-client>=3.1",
+    "openai>=3.3",
+    "openai-agents>=0.22",
     "pydantic>=2",
     "pydantic-settings",
     "python-dotenv",
@@ -21,7 +21,6 @@ dependencies = [
 [project.optional-dependencies]
 dev = [
     "pytest",
-    "pytest-mock",
 ]
 
 [tool.setuptools.packages.find]
@@ -30,4 +29,3 @@ where = ["src"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q"
-

@@ -1,4 +1,4 @@
-"""Domain models and LangGraph state definitions."""
+"""Domain models and explicit workflow state definitions."""
 
 from __future__ import annotations
 
@@ -18,7 +18,6 @@ class MeetingType(str, Enum):
 
 
 class PipelineStatus(str, Enum):
-    PENDING = "pending"
     RUNNING = "running"
     NEEDS_INPUT = "needs_input"
     COMPLETED = "completed"
@@ -328,7 +327,18 @@ GeneratedReport: TypeAlias = (
 )
 
 
-class MeetingAgentState(TypedDict, total=False):
+class AgentCallMetric(BaseModel):
+    """Cost and latency evidence captured for one specialist-agent call."""
+
+    agent_name: str
+    model: str
+    duration_ms: int = Field(ge=0)
+    input_tokens: int = Field(default=0, ge=0)
+    output_tokens: int = Field(default=0, ge=0)
+    total_tokens: int = Field(default=0, ge=0)
+
+
+class WorkflowState(TypedDict, total=False):
     request_id: str
     audio_path: str
     original_filename: str
@@ -349,6 +359,8 @@ class MeetingAgentState(TypedDict, total=False):
     clarification_round: int
     resume_rpa_review: bool
     notion_publish_blocked: bool
+    notion_publish_overridden: bool
+    agent_metrics: list[AgentCallMetric]
     notion_page_url: str | None
     current_step: str
     warnings: list[str]
@@ -371,5 +383,7 @@ class PipelineResult(BaseModel):
     clarification_round: int = 0
     publish_to_notion_requested: bool = False
     notion_publish_blocked: bool = False
+    notion_publish_overridden: bool = False
+    agent_metrics: list[AgentCallMetric] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)
     errors: list[str] = Field(default_factory=list)

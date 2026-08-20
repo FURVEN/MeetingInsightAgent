@@ -3,4 +3,3 @@
 from meeting_agent.schemas import PipelineResult, PipelineStatus
 
 __all__ = ["PipelineResult", "PipelineStatus"]
-

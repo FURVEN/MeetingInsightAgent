@@ -3,7 +3,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 from types import SimpleNamespace
 
-from meeting_agent.nodes import transcription
+from meeting_agent.tools import transcription
 
 
 class SequenceTranscriptions:
@@ -28,7 +28,9 @@ def test_multiple_audio_parts_are_transcribed_in_order(tmp_path, monkeypatch) ->
     def fake_audio_parts(_audio_path):
         yield [first, second]
 
-    monkeypatch.setattr(transcription, "audio_parts_for_transcription", fake_audio_parts)
+    monkeypatch.setattr(
+        transcription, "audio_parts_for_transcription", fake_audio_parts
+    )
     transcriptions = SequenceTranscriptions(
         ["첫 번째 구간의 회의 내용입니다.", "두 번째 구간의 회의 내용입니다."]
     )

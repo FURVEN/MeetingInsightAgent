@@ -2,12 +2,9 @@
 
 ## 주요 과제
 
-다음 문서에 정의된 Meeting Insight Agent를 개발한다.
-
-- `outputs/CODEX_IMPLEMENTATION_SPEC.md`
-- `outputs/meeting-agent-development-design.md`
-
-`outputs/CODEX_IMPLEMENTATION_SPEC.md`를 실제 구현의 최우선 기준으로 사용한다. 상세 개발 설계서는 제품 배경과 설계 이유를 제공한다. 두 문서가 충돌하면 구현 명세서를 따른다.
+`outputs/CODEX_DEVELOPMENT_SPEC_KO.md`에 정의된 Meeting Insight Agent를 개발한다.
+이 문서를 현재 코드와 일치하는 단일 구현 기준으로 사용한다. 코드 리뷰 문서는 개선 후보를
+제공하는 참고자료이며, 현재 요구사항과 코드 검증 결과를 우선한다.
 
 ## 작업 규칙
 

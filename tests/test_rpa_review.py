@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from meeting_agent.config import Settings
-from meeting_agent.nodes.rpa_review import (
+from meeting_agent.workflows.rpa_review import (
     MAX_QUESTIONS_PER_ROUND,
     detect_rpa_gaps,
     review_rpa_completeness,
@@ -16,7 +16,11 @@ from meeting_agent.schemas import (
     RpaReviewDecision,
     RpaTaskBatch,
 )
-from meeting_agent.service import continue_rpa_analysis, run_meeting_agent
+from meeting_agent.service import (
+    continue_rpa_analysis,
+    force_publish_to_notion,
+    run_meeting_agent,
+)
 
 from conftest import FakeOpenAI
 
@@ -108,6 +112,39 @@ def test_batch_reviewer_groups_questions_by_task(
     assert all(question.field.startswith("T01.") for question in questions)
 
 
+def test_batch_reviewer_caps_total_questions_and_represents_each_task(
+    approved_rpa_review: RpaReviewDecision,
+    rpa_task_batch: RpaTaskBatch,
+) -> None:
+    first_task = rpa_task_batch.tasks[0]
+    second_task = first_task.model_copy(
+        update={"task_id": "T02", "order": 2, "task_name": "두 번째 과제"}
+    )
+    batch = RpaBusinessAnalysisBatch(
+        title=rpa_task_batch.title,
+        shared_context=rpa_task_batch.shared_context,
+        task_segments=[first_task, second_task],
+        reports=[_sparse_report(), _sparse_report()],
+    )
+    client = FakeOpenAI("unused", [approved_rpa_review, approved_rpa_review])
+
+    result = review_rpa_completeness(
+        {
+            "report": batch,
+            "transcript": TRANSCRIPT,
+            "warnings": [],
+            "clarification_round": 0,
+        },
+        client,
+        "test-model",
+    )
+
+    questions = result["rpa_review"].questions
+    assert len(questions) == MAX_QUESTIONS_PER_ROUND
+    assert {question.task_id for question in questions} == {"T01", "T02"}
+    assert any("다음 검토 라운드" in warning for warning in result["warnings"])
+
+
 def test_rpa_pipeline_pauses_and_does_not_publish_missing_analysis(
     tmp_path,
     classification: MeetingClassification,
@@ -120,19 +157,21 @@ def test_rpa_pipeline_pauses_and_does_not_publish_missing_analysis(
     settings = Settings(
         enable_notion_publish=True,
         notion_token="secret",
-        notion_database_id="database",
+        notion_parent_page_id="372470ae-ac6a-8080-b117-f9c711b09e8a",
     )
 
+    client = FakeOpenAI(
+        TRANSCRIPT,
+        [classification, rpa_task_batch, _sparse_report(), approved_rpa_review],
+    )
     result = run_meeting_agent(
         str(audio),
         "meeting.wav",
         publish_to_notion=True,
         report_template=ReportTemplate.RPA_BUSINESS_ANALYSIS,
         settings=settings,
-        openai_client=FakeOpenAI(
-            TRANSCRIPT,
-            [classification, rpa_task_batch, _sparse_report(), approved_rpa_review],
-        ),
+        openai_client=client,
+        agent_runner=client,
         notion_client=notion,
     )
 
@@ -152,15 +191,17 @@ def test_user_answers_enrich_report_and_resume_without_retranscription(
 ) -> None:
     audio = tmp_path / "meeting.wav"
     audio.write_bytes(b"fake-audio")
+    initial_client = FakeOpenAI(
+        TRANSCRIPT,
+        [classification, rpa_task_batch, _sparse_report(), approved_rpa_review],
+    )
     initial = run_meeting_agent(
         str(audio),
         "meeting.wav",
         report_template=ReportTemplate.RPA_BUSINESS_ANALYSIS,
         settings=Settings(),
-        openai_client=FakeOpenAI(
-            TRANSCRIPT,
-            [classification, rpa_task_batch, _sparse_report(), approved_rpa_review],
-        ),
+        openai_client=initial_client,
+        agent_runner=initial_client,
     )
     resume_client = FakeOpenAI("must-not-be-used", [rpa_report, approved_rpa_review])
 
@@ -171,7 +212,7 @@ def test_user_answers_enrich_report_and_resume_without_retranscription(
             "T01.automation_scope": "자료 다운로드부터 정상 건 결과 저장까지입니다.",
         },
         settings=Settings(),
-        openai_client=resume_client,
+        agent_runner=resume_client,
     )
 
     assert result.status == PipelineStatus.COMPLETED
@@ -194,8 +235,12 @@ def test_blocking_gaps_after_limit_are_warning_and_block_notion(
     settings = Settings(
         enable_notion_publish=True,
         notion_token="secret",
-        notion_database_id="database",
+        notion_parent_page_id="372470ae-ac6a-8080-b117-f9c711b09e8a",
         max_clarification_rounds=2,
+    )
+    initial_client = FakeOpenAI(
+        TRANSCRIPT,
+        [classification, rpa_task_batch, _sparse_report(), approved_rpa_review],
     )
     initial = run_meeting_agent(
         str(audio),
@@ -203,19 +248,18 @@ def test_blocking_gaps_after_limit_are_warning_and_block_notion(
         publish_to_notion=True,
         report_template=ReportTemplate.RPA_BUSINESS_ANALYSIS,
         settings=settings,
-        openai_client=FakeOpenAI(
-            TRANSCRIPT,
-            [classification, rpa_task_batch, _sparse_report(), approved_rpa_review],
-        ),
+        openai_client=initial_client,
+        agent_runner=initial_client,
         notion_client=notion,
     )
 
+    resume_client = FakeOpenAI("unused", [approved_rpa_review])
     result = continue_rpa_analysis(
         initial,
         {},
         proceed_with_unknowns=True,
         settings=settings,
-        openai_client=FakeOpenAI("unused", [approved_rpa_review]),
+        agent_runner=resume_client,
         notion_client=notion,
     )
 
@@ -224,3 +268,15 @@ def test_blocking_gaps_after_limit_are_warning_and_block_notion(
     assert result.notion_publish_blocked is True
     assert any("Notion 자동 게시를 차단" in item for item in result.warnings)
     assert notion.pages.calls == []
+
+    published = force_publish_to_notion(
+        result,
+        settings=settings,
+        notion_client=notion,
+    )
+
+    assert published.status == PipelineStatus.COMPLETED_WITH_WARNING
+    assert published.notion_publish_overridden is True
+    assert published.notion_page_url == "https://notion.example/page"
+    assert len(notion.pages.calls) == 1
+    assert any("수동으로 해제" in item for item in published.warnings)

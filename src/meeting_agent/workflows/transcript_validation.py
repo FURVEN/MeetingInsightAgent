@@ -5,15 +5,19 @@ from __future__ import annotations
 import re
 from collections import Counter
 
-from meeting_agent.schemas import MeetingAgentState
+from meeting_agent.schemas import WorkflowState
 
 
 def _normalized_segments(transcript: str) -> list[str]:
     segments = re.split(r"[\n.!?。！？]+", transcript)
-    return [re.sub(r"\s+", " ", value).strip().lower() for value in segments if value.strip()]
+    return [
+        re.sub(r"\s+", " ", value).strip().lower()
+        for value in segments
+        if value.strip()
+    ]
 
 
-def validate_transcript(state: MeetingAgentState, min_length: int) -> dict:
+def validate_transcript(state: WorkflowState, min_length: int) -> dict:
     transcript = state.get("transcript", "").strip()
     warnings: list[str] = []
 
@@ -29,7 +33,9 @@ def validate_transcript(state: MeetingAgentState, min_length: int) -> dict:
     if len(segments) >= 3:
         _, most_common_count = Counter(segments).most_common(1)[0]
         if most_common_count / len(segments) >= 0.6:
-            warnings.append("같은 문장이 과도하게 반복되어 음성 품질 확인이 필요합니다.")
+            warnings.append(
+                "같은 문장이 과도하게 반복되어 음성 품질 확인이 필요합니다."
+            )
 
     return {
         "transcript": transcript,
@@ -37,4 +43,3 @@ def validate_transcript(state: MeetingAgentState, min_length: int) -> dict:
         "transcript_warnings": warnings,
         "current_step": "transcript_validated",
     }
-

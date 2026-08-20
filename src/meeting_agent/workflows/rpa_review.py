@@ -1,21 +1,20 @@
-"""RPA completeness review and human-answer enrichment nodes."""
+"""RPA completeness rules plus reviewer/enricher agent workflow steps."""
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Literal
 
-from meeting_agent.config import response_reasoning_options
+from meeting_agent.agents import create_rpa_enricher_agent, create_rpa_reviewer_agent
+from meeting_agent.agents.runtime import AgentRunner
 from meeting_agent.errors import ReportGenerationError
 from meeting_agent.prompts import (
-    RPA_ENRICH_SYSTEM_PROMPT,
-    RPA_REVIEW_SYSTEM_PROMPT,
     rpa_enrichment_input,
     rpa_review_input,
 )
 from meeting_agent.renderer import render_report_markdown
 from meeting_agent.schemas import (
     ClarificationQuestion,
-    MeetingAgentState,
+    WorkflowState,
     PipelineStatus,
     QuestionPriority,
     RpaBusinessAnalysisBatch,
@@ -163,10 +162,60 @@ def _merge_questions(
     )[:MAX_QUESTIONS_PER_ROUND]
 
 
+def _rule_score(questions: list[ClarificationQuestion]) -> int:
+    blocking = sum(item.priority == QuestionPriority.BLOCKING for item in questions)
+    important = sum(item.priority == QuestionPriority.IMPORTANT for item in questions)
+    return max(0, 100 - blocking * 20 - important * 8)
+
+
+def _limit_batch_questions(
+    task_reviews: list[RpaReviewDecision],
+) -> tuple[list[ClarificationQuestion], int]:
+    """Select at most five questions while giving each task a fair first chance."""
+
+    groups = [
+        sorted(
+            review.questions,
+            key=lambda item: (PRIORITY_ORDER[item.priority], item.field),
+        )
+        for review in task_reviews
+        if review.questions
+    ]
+    total = sum(len(group) for group in groups)
+    selected: list[ClarificationQuestion] = []
+
+    first_per_task = sorted(
+        (group[0] for group in groups),
+        key=lambda item: (
+            PRIORITY_ORDER[item.priority],
+            item.task_id or "",
+            item.field,
+        ),
+    )
+    selected.extend(first_per_task[:MAX_QUESTIONS_PER_ROUND])
+
+    if len(selected) < MAX_QUESTIONS_PER_ROUND:
+        selected_fields = {(item.task_id, item.field) for item in selected}
+        remaining = sorted(
+            (
+                item
+                for group in groups
+                for item in group
+                if (item.task_id, item.field) not in selected_fields
+            ),
+            key=lambda item: (
+                PRIORITY_ORDER[item.priority],
+                item.task_id or "",
+                item.field,
+            ),
+        )
+        selected.extend(remaining[: MAX_QUESTIONS_PER_ROUND - len(selected)])
+
+    return selected, total - len(selected)
+
+
 def _fallback_review(gaps: list[ClarificationQuestion]) -> RpaReviewDecision:
-    blocking = sum(item.priority == QuestionPriority.BLOCKING for item in gaps)
-    important = sum(item.priority == QuestionPriority.IMPORTANT for item in gaps)
-    score = max(0, 100 - blocking * 20 - important * 8)
+    score = _rule_score(gaps)
     return RpaReviewDecision(
         action=RpaReviewAction.ASK_USER if gaps else RpaReviewAction.APPROVE,
         completeness_score=score,
@@ -180,7 +229,9 @@ def _fallback_review(gaps: list[ClarificationQuestion]) -> RpaReviewDecision:
     )
 
 
-def review_rpa_completeness(state: MeetingAgentState, client: Any, model: str) -> dict:
+def review_rpa_completeness(
+    state: WorkflowState, runner: AgentRunner, model: str
+) -> dict:
     report = state["report"]
     if isinstance(report, RpaBusinessAnalysisBatch):
         task_reviews: list[RpaReviewDecision] = []
@@ -195,7 +246,7 @@ def review_rpa_completeness(state: MeetingAgentState, client: Any, model: str) -
                     "warnings": [],
                     "clarification_round": state.get("clarification_round", 0),
                 },
-                client,
+                runner,
                 model,
             )
             task_review = task_result["rpa_review"]
@@ -222,9 +273,7 @@ def review_rpa_completeness(state: MeetingAgentState, client: Any, model: str) -
                 if warning not in warnings:
                     warnings.append(warning)
 
-        questions = [
-            question for review in task_reviews for question in review.questions
-        ]
+        questions, deferred_count = _limit_batch_questions(task_reviews)
         contradictions = [
             item for review in task_reviews for item in review.contradictions
         ]
@@ -245,11 +294,19 @@ def review_rpa_completeness(state: MeetingAgentState, client: Any, model: str) -
             contradictions=contradictions,
             summary=(
                 f"{len(report.reports)}개 과제를 검토했으며 "
-                f"{len(questions)}개 추가 확인 질문이 있습니다."
+                f"전체 {len(questions) + deferred_count}개 중 {len(questions)}개 "
+                "추가 확인 질문을 표시합니다."
                 if questions
                 else f"{len(report.reports)}개 과제의 핵심 정보 검토를 완료했습니다."
             ),
         )
+        if deferred_count:
+            deferred_warning = (
+                f"추가 확인 질문 {deferred_count}개는 한 번에 최대 "
+                f"{MAX_QUESTIONS_PER_ROUND}개만 표시하는 정책에 따라 다음 검토 라운드로 미뤘습니다."
+            )
+            if deferred_warning not in warnings:
+                warnings.append(deferred_warning)
         return {
             "rpa_review": review,
             "warnings": warnings,
@@ -261,27 +318,14 @@ def review_rpa_completeness(state: MeetingAgentState, client: Any, model: str) -
     deterministic = detect_rpa_gaps(report)
     warnings = list(state.get("warnings", []))
     try:
-        response = client.responses.parse(
-            model=model,
-            **response_reasoning_options(model),
-            input=[
-                {"role": "system", "content": RPA_REVIEW_SYSTEM_PROMPT},
-                {
-                    "role": "user",
-                    "content": rpa_review_input(
-                        state["transcript"],
-                        report,
-                        state.get("clarification_round", 0),
-                    ),
-                },
-            ],
-            text_format=RpaReviewDecision,
-        )
-        parsed = getattr(response, "output_parsed", None)
-        review = (
-            parsed
-            if isinstance(parsed, RpaReviewDecision)
-            else RpaReviewDecision.model_validate(parsed)
+        review = runner.run(
+            create_rpa_reviewer_agent(model),
+            rpa_review_input(
+                state["transcript"],
+                report,
+                state.get("clarification_round", 0),
+            ),
+            RpaReviewDecision,
         )
     except Exception:
         review = _fallback_review(deterministic)
@@ -290,9 +334,7 @@ def review_rpa_completeness(state: MeetingAgentState, client: Any, model: str) -
         )
 
     questions = _merge_questions(deterministic, review.questions)
-    blocking = sum(item.priority == QuestionPriority.BLOCKING for item in questions)
-    important = sum(item.priority == QuestionPriority.IMPORTANT for item in questions)
-    rule_score = max(0, 100 - blocking * 20 - important * 8)
+    rule_score = _rule_score(questions)
 
     if questions:
         action = RpaReviewAction.ASK_USER
@@ -315,7 +357,7 @@ def review_rpa_completeness(state: MeetingAgentState, client: Any, model: str) -
     }
 
 
-def enrich_rpa_report(state: MeetingAgentState, client: Any, model: str) -> dict:
+def enrich_rpa_report(state: WorkflowState, runner: AgentRunner, model: str) -> dict:
     report = state["report"]
     if isinstance(report, RpaBusinessAnalysisBatch):
         all_answers = state.get("clarification_answers", {})
@@ -346,14 +388,14 @@ def enrich_rpa_report(state: MeetingAgentState, client: Any, model: str) -> dict
                 if aggregate_review
                 else None
             )
-            task_state: MeetingAgentState = {
+            task_state: WorkflowState = {
                 "report": task_report,
                 "transcript": segment.source_text,
                 "clarification_answers": task_answers,
             }
             if task_review:
                 task_state["rpa_review"] = task_review
-            task_result = enrich_rpa_report(task_state, client, model)
+            task_result = enrich_rpa_report(task_state, runner, model)
             updated_reports.append(task_result.get("report", task_report))
         updated_batch = report.model_copy(update={"reports": updated_reports})
         return {"report": updated_batch, "current_step": "rpa_answers_applied"}
@@ -369,30 +411,15 @@ def enrich_rpa_report(state: MeetingAgentState, client: Any, model: str) -> dict
         return {"current_step": "rpa_answers_applied"}
 
     try:
-        response = client.responses.parse(
-            model=model,
-            **response_reasoning_options(model),
-            input=[
-                {"role": "system", "content": RPA_ENRICH_SYSTEM_PROMPT},
-                {
-                    "role": "user",
-                    "content": rpa_enrichment_input(
-                        state["transcript"],
-                        report,
-                        state.get("rpa_review"),
-                        answers,
-                    ),
-                },
-            ],
-            text_format=RpaBusinessAnalysisReport,
-        )
-        parsed = getattr(response, "output_parsed", None)
-        if parsed is None:
-            raise ValueError("구조화된 결과가 없습니다.")
-        updated = (
-            parsed
-            if isinstance(parsed, RpaBusinessAnalysisReport)
-            else RpaBusinessAnalysisReport.model_validate(parsed)
+        updated = runner.run(
+            create_rpa_enricher_agent(model),
+            rpa_enrichment_input(
+                state["transcript"],
+                report,
+                state.get("rpa_review"),
+                answers,
+            ),
+            RpaBusinessAnalysisReport,
         )
     except Exception as exc:
         raise ReportGenerationError(
@@ -401,7 +428,7 @@ def enrich_rpa_report(state: MeetingAgentState, client: Any, model: str) -> dict
     return {"report": updated, "current_step": "rpa_answers_applied"}
 
 
-def prepare_rpa_revision(state: MeetingAgentState) -> dict:
+def prepare_rpa_revision(state: WorkflowState) -> dict:
     review = state["rpa_review"]
     errors = [*review.contradictions]
     if not errors:
@@ -409,7 +436,7 @@ def prepare_rpa_revision(state: MeetingAgentState) -> dict:
     return {"validation_errors": errors, "current_step": "rpa_revision_requested"}
 
 
-def pause_for_clarification(state: MeetingAgentState) -> dict:
+def pause_for_clarification(state: WorkflowState) -> dict:
     return {
         "report_markdown": render_report_markdown(state["report"]),
         "status": PipelineStatus.NEEDS_INPUT,
@@ -418,15 +445,21 @@ def pause_for_clarification(state: MeetingAgentState) -> dict:
     }
 
 
-def accept_rpa_review_warnings(state: MeetingAgentState) -> dict:
+def accept_rpa_review_warnings(
+    state: WorkflowState,
+    *,
+    reason: Literal["clarification_limit", "revision_limit"],
+) -> dict:
     review = state["rpa_review"]
     has_blocking = any(
         item.priority == QuestionPriority.BLOCKING for item in review.questions
     ) or bool(review.contradictions)
-    warnings = [
-        *state.get("warnings", []),
-        "추가 확인 한도에 도달하여 미확인 항목을 경고로 남기고 분석을 계속합니다.",
-    ]
+    reason_message = (
+        "추가 확인 라운드 한도에 도달하여 미확인 항목을 경고로 남기고 분석을 계속합니다."
+        if reason == "clarification_limit"
+        else "보고서 자동 수정 재시도 한도에 도달하여 남은 모순을 경고로 남기고 분석을 계속합니다."
+    )
+    warnings = [*state.get("warnings", []), reason_message]
     if has_blocking:
         warnings.append("필수 확인사항이 남아 있어 Notion 자동 게시를 차단했습니다.")
     return {

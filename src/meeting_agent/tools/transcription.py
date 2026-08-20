@@ -1,4 +1,4 @@
-"""OpenAI audio transcription boundary."""
+"""OpenAI audio transcription tool boundary."""
 
 from __future__ import annotations
 
@@ -6,10 +6,10 @@ from typing import Any
 
 from meeting_agent.audio_chunking import audio_parts_for_transcription
 from meeting_agent.errors import TranscriptionError
-from meeting_agent.schemas import MeetingAgentState
+from meeting_agent.schemas import WorkflowState
 
 
-def transcribe_audio(state: MeetingAgentState, client: Any, model: str) -> dict:
+def transcribe_audio(state: WorkflowState, client: Any, model: str) -> dict:
     transcript_parts: list[str] = []
     try:
         with audio_parts_for_transcription(state["audio_path"]) as audio_parts:

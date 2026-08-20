@@ -3,8 +3,8 @@ from __future__ import annotations
 import pytest
 
 from meeting_agent.errors import InputValidationError
-from meeting_agent.nodes.input_validation import MAX_FILE_BYTES, validate_input
-from meeting_agent.nodes.transcript_validation import validate_transcript
+from meeting_agent.workflows.input_validation import MAX_FILE_BYTES, validate_input
+from meeting_agent.workflows.transcript_validation import validate_transcript
 
 
 def test_supported_extension_is_case_insensitive(tmp_path) -> None:

@@ -1,6 +1,6 @@
 # Meeting Insight Agent
 
-회의 음성 또는 기존 전사문을 받아 회의 유형·결정사항·Action Item과 RPA 업무분석서를 구조화하는 LangGraph 기반 PoC다.
+회의 음성 또는 기존 전사문을 받아 회의록과 RPA 업무분석서를 생성하는 OpenAI Agents SDK 기반 PoC다.
 
 ## 주요 기능
 
@@ -11,32 +11,39 @@
 - 과제별 독립 분석·검증·Reviewer 질문
 - 회의 유형 자동 분류
 - Pydantic 구조화 출력 기반 회의록 생성
-- LangGraph 조건 분기와 최대 1회 자동 수정
+- OpenAI Agents SDK의 역할별 Agent와 Pydantic 구조화 출력
+- 코드 기반 orchestration과 최대 1회 자동 수정
 - Markdown 화면 출력 및 다운로드
 - 기본 회의록과 RPA 업무분석 양식 선택
 - RPA 핵심 누락사항 자동 검토 및 사용자 추가 질문
 - 답변 반영 후 재검토하는 Human-in-the-loop 흐름
 - 선택적 Notion 게시와 게시 실패 격리
+- 차단 경고 확인 후 사용자가 실행하는 Notion 수동 게시
+- Agent별 호출 시간과 입력·출력 토큰 실행 정보
 - UI에서 OpenAI API 키 입력 가능
 
 ## Architecture
 
+현재 모듈 구조, 기본 회의록·RPA Human-in-the-loop·Notion 수동 게시 흐름은
+[`outputs/ARCHITECTURE_AND_FLOW_KO.md`](outputs/ARCHITECTURE_AND_FLOW_KO.md)에
+Mermaid 구조도와 흐름도로 정리되어 있다.
+
 ```text
 Streamlit UI
   → Service
-  → LangGraph
+  → MeetingWorkflow (명시적 코드 orchestration)
       → 입력 방식 분기
           ├─ 음성 → 입력 검증 → OpenAI 음성 전사
           └─ 전사문 파일/붙여넣기 → STT 건너뛰기
       → 전사문 검증
-      → 회의 유형 분류
-      → RPA 양식이면 전체 과제 구간 분리
-      → 회의록 또는 과제별 RPA 분석서 생성
+      → Meeting Classifier Agent
+      → RPA 양식이면 RPA Task Segmenter Agent
+      → Meeting Writer 또는 RPA Business Analyst Agent
       → 회의록 검증
-      → 필요 시 1회 수정
-      → RPA 양식이면 Reviewer Agent 검토
+      → 필요 시 Report Validation Reviser Agent
+      → RPA 양식이면 RPA Completeness Reviewer Agent
           → 승인 또는 사용자 추가 질문
-          → 답변 반영 후 재검토
+          → RPA Answer Enricher Agent → 재검토
       → Markdown 변환
       → 선택적 Notion 게시
 ```
@@ -45,7 +52,7 @@ Streamlit UI
 
 - Python 3.11 이상
 - OpenAI API 키
-- 선택 사항: Notion Integration Token과 Database ID
+- 선택 사항: 사용자가 연결할 Notion Integration Token과 부모 페이지 URL
 
 API 키는 다음 두 방식 중 하나로 제공한다.
 
@@ -89,16 +96,22 @@ OPENAI_TRANSCRIBE_MODEL=gpt-transcribe
 `gpt-5.6-luna`(비용·처리량 우선)로 바꿀 수 있다. GPT-5.6 전환 전과 같은
 응답 특성을 유지하기 위해 추론 강도는 `none`으로 명시한다.
 
-Notion은 기본적으로 꺼져 있다. 사용하려면 `.env`에 다음 값을 설정한다.
+Notion은 사용자가 화면의 `Notion 연결` 영역에 다음 값을 직접 입력한다.
+
+- 본인의 Notion Integration Token
+- 생성 결과를 넣을 부모 Notion 페이지 URL
+
+앱은 URL에서 Page ID를 자동 추출하고, 생성된 Markdown을 부모 페이지 아래 새 하위 페이지로 한 번에 만든다. Markdown의 첫 번째 `# 제목`이 Notion 페이지 제목으로 사용된다. 입력값은 현재 Streamlit 세션 메모리에서만 사용하며 파일에 저장하지 않는다. `Notion 입력 지우기` 또는 세션 종료 시 더 이상 사용하지 않는다.
+
+사용자는 부모 페이지의 `••• → Add connections`에서 본인의 Integration을 연결해야 한다. 현재 게시에는 `Insert content` 권한만 사용한다.
+
+공용 실행환경에서 관리자가 기본 Notion 연결을 제공해야 하는 경우에만 `.env` fallback을 사용할 수 있다.
 
 ```text
 ENABLE_NOTION_PUBLISH=true
 NOTION_TOKEN=
-NOTION_DATA_SOURCE_ID=
-NOTION_TITLE_PROPERTY=Name
+NOTION_PARENT_PAGE_ID=
 ```
-
-최신 Notion API 기준으로 `NOTION_DATA_SOURCE_ID` 사용을 권장한다. 기존 환경을 위해 `NOTION_DATABASE_ID`도 지원한다. 제목 속성명은 대상 data source의 실제 title 속성에 맞춰 설정한다.
 
 ## 실행
 
@@ -156,11 +169,13 @@ RPA 양식은 일반적인 업무분석 구조만 사용한다. 별도 사내 �
 
 RPA 업무분석서를 만든 뒤 자동화 범위, 실제 업무 단계, 사람의 판단·승인, 예외, 시스템, 입출력, 보안·권한, 처리량 등 중요한 정보가 충분한지 검토한다.
 
-- 중요한 누락이 있으면 단일 과제는 최대 5개, 다과제 입력은 과제별 최대 3개의 질문을 표시한다.
+- 중요한 누락이 있으면 단일·다과제 모두 한 라운드 전체 최대 5개의 질문을 표시한다.
+- 다과제 입력은 각 과제의 우선 질문을 먼저 배치하고, 한도를 넘은 질문 수를 경고로 알린다.
 - 사용자가 답하면 기존 전사문을 재사용해 분석서에 반영하고 다시 검토한다.
 - 질문은 기본 최대 2회이며 `MAX_CLARIFICATION_ROUNDS`로 조정할 수 있다.
 - 사용자는 모르는 항목을 비워 두고 `미정으로 계속`할 수 있다.
 - 필수 확인사항이 남으면 Markdown 초안은 제공하지만 Notion 자동 게시는 차단한다.
+- 사용자는 차단 사유를 확인하는 체크박스에 동의한 뒤 `경고를 무시하고 Notion에 수동 게시` 버튼으로 현재 초안을 게시할 수 있다. 수동 해제 사실은 실행 결과에 남는다.
 - Reviewer의 의미 검토 호출이 실패하면 코드 기반 필수 항목 검사로 대체한다.
 
 다과제 분석을 Notion에 게시하면 통합 Markdown 전체를 Notion 페이지 1개에 입력하고 해당 링크를 표시한다.
@@ -180,6 +195,7 @@ uv run python -m compileall app.py src
 ```
 
 자동 테스트는 OpenAI와 Notion을 모두 Mock 처리하므로 실제 API 키나 네트워크를 사용하지 않는다.
+실제 Notion 계정 End-to-End 검증은 Integration Token과 연결된 부모 페이지가 있는 환경에서 별도로 수행해야 한다.
 
 ## 데이터 및 보안 주의사항
 
@@ -202,10 +218,7 @@ uv run python -m compileall app.py src
 
 ## 설계 문서
 
-- `outputs/CODEX_IMPLEMENTATION_SPEC.md`: Codex 실행용 구현 명세서
-- `outputs/meeting-agent-development-design.md`: 제품 및 상세 설계서
-- `outputs/RPA_REVIEWER_AGENT_DESIGN.md`: RPA 누락 검토·질문·답변 반영 상세 설계
-- `outputs/MULTI_TASK_RPA_POC_DESIGN.md`: 다과제 자동 분리·과제별 분석 PoC 설계
-- `outputs/NOTION_INTEGRATION_GAP_ANALYSIS.md`: Notion 공식 API 기준 부족 기능과 우선순위
+- `outputs/CODEX_DEVELOPMENT_SPEC_KO.md`: 현재 코드와 일치하는 Codex용 단일 설계·개발 명세서
+- `outputs/ARCHITECTURE_AND_FLOW_KO.md`: 모듈 구조도, 실행 흐름도, 상태·데이터 생명주기
 
-OpenAI 호출 방식은 공식 [Structured Outputs 문서](https://developers.openai.com/api/docs/guides/structured-outputs)와 [파일 전사 문서](https://developers.openai.com/api/docs/guides/speech-to-text)를 기준으로 구현했다.
+Agent 실행 방식은 공식 [Agents SDK 문서](https://developers.openai.com/api/docs/guides/agents), [Agent 정의 문서](https://developers.openai.com/api/docs/guides/agents/define-agents), [orchestration 문서](https://developers.openai.com/api/docs/guides/agents/orchestration)를 기준으로 구현했다. 음성 입력은 [파일 전사 문서](https://developers.openai.com/api/docs/guides/speech-to-text)를 따른다.
