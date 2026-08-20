@@ -1,0 +1,464 @@
+"""Streamlit presentation layer for Meeting Insight Agent."""
+
+from __future__ import annotations
+
+import logging
+from pathlib import Path
+from uuid import uuid4
+
+import streamlit as st
+
+from meeting_agent.config import Settings
+from meeting_agent.errors import InputValidationError
+from meeting_agent.nodes.input_validation import MAX_FILE_BYTES
+from meeting_agent.schemas import PipelineResult, PipelineStatus, QuestionPriority, ReportTemplate
+from meeting_agent.service import (
+    continue_rpa_analysis,
+    run_meeting_agent,
+    run_transcript_agent,
+)
+from meeting_agent.transcript_input import decode_transcript_file
+
+
+STEP_LABELS = {
+    "started": "분석 준비",
+    "input_validated": "입력 검증 완료",
+    "transcribed": "음성 전사 완료",
+    "transcript_validated": "전사문 검증 완료",
+    "classified": "회의 유형 분류 완료",
+    "rpa_tasks_segmented": "RPA 과제 구간 분리 완료",
+    "report_generated": "회의록 생성 완료",
+    "report_revised": "회의록 자동 수정 완료",
+    "report_validated": "회의록 검증 완료",
+    "rpa_reviewed": "RPA 누락사항 검토 완료",
+    "awaiting_user_input": "사용자 추가 답변 대기",
+    "rpa_resume_started": "RPA 분석 이어서 실행",
+    "rpa_answers_applied": "추가 답변 반영 완료",
+    "rpa_revision_requested": "Reviewer 자동 수정 요청",
+    "rpa_review_accepted_with_warning": "미확인 항목을 경고로 전환",
+    "report_rendered": "Markdown 생성 완료",
+    "published": "Notion 게시 완료",
+    "completed": "분석 완료",
+    "completed_with_warning": "경고와 함께 분석 완료",
+}
+
+MEETING_TYPE_LABELS = {
+    "project": "프로젝트 진행 회의",
+    "decision": "의사결정 회의",
+    "status": "현황 공유 회의",
+    "brainstorming": "아이디어 회의",
+    "interview": "인터뷰·면담",
+    "other": "기타",
+}
+
+REPORT_TEMPLATE_LABELS = {
+    "기본 회의록": ReportTemplate.MEETING,
+    "RPA 업무분석": ReportTemplate.RPA_BUSINESS_ANALYSIS,
+}
+
+QUESTION_PRIORITY_LABELS = {
+    QuestionPriority.BLOCKING: "필수",
+    QuestionPriority.IMPORTANT: "중요",
+    QuestionPriority.OPTIONAL: "선택",
+}
+
+
+def _init_session() -> None:
+    st.session_state.setdefault("pipeline_result", None)
+    st.session_state.setdefault("uploaded_filename", None)
+    st.session_state.setdefault("last_error", None)
+
+
+def _save_upload(uploaded_file: object, upload_dir: Path) -> Path:
+    upload_dir.mkdir(parents=True, exist_ok=True)
+    extension = Path(uploaded_file.name).suffix.lower()
+    target = upload_dir / f"{uuid4()}{extension}"
+    target.write_bytes(uploaded_file.getvalue())
+    return target
+
+
+def _show_result(result: PipelineResult) -> None:
+    if result.status == PipelineStatus.FAILED:
+        for message in result.errors:
+            st.error(message)
+        return
+
+    result_name = (
+        "RPA 업무분석서"
+        if result.report_template == ReportTemplate.RPA_BUSINESS_ANALYSIS
+        else "회의록"
+    )
+    if result.status == PipelineStatus.NEEDS_INPUT:
+        st.info(f"{result_name} 초안을 만들었습니다. Agent의 추가 질문에 답해 주세요.")
+    elif result.status == PipelineStatus.COMPLETED:
+        st.success(f"{result_name} 생성이 완료되었습니다.")
+    else:
+        st.warning(f"{result_name}가 생성되었지만 확인할 경고가 있습니다.")
+
+    for warning in result.warnings:
+        st.warning(warning)
+
+    if result.classification:
+        label = MEETING_TYPE_LABELS[result.classification.meeting_type.value]
+        st.metric("회의 유형", label)
+        st.caption(
+            f"신뢰도 {result.classification.confidence:.0%} · {result.classification.reason}"
+        )
+    if result.rpa_task_batch:
+        st.metric("분리된 RPA 과제", f"{len(result.rpa_task_batch.tasks)}개")
+
+    report_tab, transcript_tab, metadata_tab = st.tabs([result_name, "전사문", "실행 정보"])
+    with report_tab:
+        if result.report_markdown:
+            st.markdown(result.report_markdown)
+            filename = (
+                "rpa-business-analysis.md"
+                if result.report_template == ReportTemplate.RPA_BUSINESS_ANALYSIS
+                else "meeting-report.md"
+            )
+            if result.report:
+                safe_title = "".join(
+                    char for char in result.report.title if char.isalnum() or char in "-_ "
+                ).strip()
+                if safe_title:
+                    filename = f"{safe_title}.md"
+            st.download_button(
+                "Markdown 다운로드",
+                data=result.report_markdown,
+                file_name=filename,
+                mime="text/markdown",
+                use_container_width=True,
+            )
+        else:
+            st.info("표시할 회의록이 없습니다.")
+
+        if result.notion_page_url:
+            st.link_button("Notion에서 보기", result.notion_page_url)
+
+    with transcript_tab:
+        st.text_area("전사문", result.transcript or "전사문이 없습니다.", height=320, disabled=True)
+
+    with metadata_tab:
+        st.json(
+            {
+                "request_id": result.request_id,
+                "status": result.status.value,
+                "report_template": result.report_template.value,
+                "input_mode": result.input_mode.value,
+                "meeting_type": (
+                    result.classification.meeting_type.value if result.classification else None
+                ),
+                "notion_page_url": result.notion_page_url,
+                "clarification_round": result.clarification_round,
+                "notion_publish_blocked": result.notion_publish_blocked,
+                "rpa_review": (
+                    result.rpa_review.model_dump(mode="json") if result.rpa_review else None
+                ),
+                "rpa_tasks": (
+                    [task.model_dump(mode="json") for task in result.rpa_task_batch.tasks]
+                    if result.rpa_task_batch
+                    else None
+                ),
+                "warnings": result.warnings,
+                "errors": result.errors,
+            }
+        )
+
+
+def _show_rpa_clarification_form(
+    result: PipelineResult,
+) -> tuple[bool, bool, dict[str, str]]:
+    review = result.rpa_review
+    if result.status != PipelineStatus.NEEDS_INPUT or not review:
+        return False, False, {}
+
+    st.subheader("RPA Reviewer Agent 피드백")
+    score_col, round_col = st.columns(2)
+    score_col.metric("업무분석 완성도", f"{review.completeness_score}점")
+    round_col.metric("추가 확인 단계", f"{result.clarification_round + 1}차")
+    st.write(review.summary)
+    st.caption(
+        "한 번에 영향이 큰 질문만 최대 5개 표시합니다. 모르는 항목은 비워 두거나 "
+        "‘미정으로 계속’을 선택할 수 있습니다."
+    )
+
+    answers: dict[str, str] = {}
+    task_names = {
+        task.task_id: task.task_name
+        for task in (result.rpa_task_batch.tasks if result.rpa_task_batch else [])
+    }
+    previous_task_id: str | None = None
+    with st.form(f"rpa-clarification-{result.request_id}-{result.clarification_round}"):
+        for index, question in enumerate(review.questions, start=1):
+            if question.task_id and question.task_id != previous_task_id:
+                st.markdown(
+                    f"### {question.task_id} · "
+                    f"{task_names.get(question.task_id, 'RPA 과제')}"
+                )
+                previous_task_id = question.task_id
+            priority = QUESTION_PRIORITY_LABELS[question.priority]
+            st.markdown(f"**{index}. [{priority}] {question.question}**")
+            st.caption(question.reason)
+            answers[question.field] = st.text_area(
+                f"답변 {index}",
+                placeholder=question.example_answer or "확인된 사실만 입력해 주세요.",
+                key=(
+                    f"rpa-answer-{result.request_id}-{result.clarification_round}-"
+                    f"{index}"
+                ),
+                label_visibility="collapsed",
+            )
+
+        submit_col, unknown_col = st.columns(2)
+        apply_answers = submit_col.form_submit_button(
+            "답변 반영 후 재검토",
+            type="primary",
+            use_container_width=True,
+        )
+        proceed_unknowns = unknown_col.form_submit_button(
+            "미정으로 계속",
+            use_container_width=True,
+        )
+
+    cleaned = {
+        field: answer.strip() for field, answer in answers.items() if answer.strip()
+    }
+    return apply_answers, proceed_unknowns, cleaned
+
+
+def main() -> None:
+    st.set_page_config(page_title="Meeting Insight Agent", page_icon="📝", layout="wide")
+    _init_session()
+    settings = Settings()
+    logging.basicConfig(level=getattr(logging, settings.log_level.upper(), logging.INFO))
+
+    st.title("Meeting Insight Agent")
+    st.write("회의 음성 또는 기존 전사문을 선택한 양식에 맞는 분석 문서로 변환합니다.")
+    st.info(
+        "업로드한 음성과 전사문은 OpenAI API로 전송됩니다. "
+        "실제 민감 회의 대신 비식별화된 파일로 먼저 시험해 주세요."
+    )
+
+    with st.sidebar:
+        st.header("API 설정")
+        env_key_available = bool(
+            settings.openai_api_key
+            and settings.openai_api_key.get_secret_value().strip()
+        )
+        api_key = st.text_input(
+            "OpenAI API 키",
+            type="password",
+            placeholder="sk-...",
+            help="입력값은 현재 Streamlit 세션의 메모리에서만 사용되며 파일에 저장하지 않습니다.",
+        )
+        if env_key_available and not api_key:
+            st.caption("`.env`에 설정된 API 키를 사용합니다.")
+        else:
+            st.caption("API 키는 코드·로그·결과 파일에 기록하지 않습니다.")
+
+        with st.expander("모델 설정"):
+            chat_model = st.text_input(
+                "분석 모델",
+                value=settings.openai_chat_model,
+                help=(
+                    "gpt-5.6-sol: 최고 품질, gpt-5.6-terra: 품질·비용 균형, "
+                    "gpt-5.6-luna: 비용·처리량 우선"
+                ),
+            )
+            st.caption(
+                "기본값은 최신 GPT-5.6 Sol입니다. 과제가 많아 비용이 부담되면 "
+                "gpt-5.6-terra를 권장합니다."
+            )
+            transcribe_model = st.text_input(
+                "음성 전사 모델", value=settings.openai_transcribe_model
+            )
+
+        publish_to_notion = st.checkbox(
+            "Notion에 게시",
+            value=False,
+            disabled=not settings.notion_available,
+            help=(
+                "Notion 환경 설정이 완료되어야 사용할 수 있습니다."
+                if not settings.notion_available
+                else "회의록 생성 후 Notion 데이터베이스에 게시합니다."
+            ),
+        )
+
+    st.subheader("결과 양식")
+    selected_template_label = st.selectbox(
+        "생성할 문서 양식",
+        options=list(REPORT_TEMPLATE_LABELS),
+        help="RPA 업무분석은 일반적인 업무분석 틀만 사용하며 별도 참고 링크의 내용은 읽지 않습니다.",
+    )
+    report_template = REPORT_TEMPLATE_LABELS[selected_template_label]
+    if report_template == ReportTemplate.RPA_BUSINESS_ANALYSIS:
+        st.caption(
+            "업무 기본정보, AS-IS 단계, 입출력 데이터, 규칙·예외, 자동화 범위, "
+            "기대효과, 보안·리스크와 후속조치를 생성합니다. 여러 과제가 설명되면 "
+            "등장 순서대로 자동 분리하여 각각 분석합니다."
+        )
+    else:
+        st.caption("회의 개요, 안건, 결정사항, Action Item, 리스크와 미해결 질문을 생성합니다.")
+
+    st.subheader("입력 자료")
+    input_method = st.radio(
+        "입력 방식",
+        options=["음성 파일", "전사문 파일", "직접 붙여넣기"],
+        horizontal=True,
+        help="전사문을 사용하면 음성 전사 단계를 건너뛰어 더 빠르게 분석합니다.",
+    )
+
+    audio_file = None
+    transcript_file = None
+    transcript_text = ""
+    if input_method == "음성 파일":
+        audio_file = st.file_uploader(
+            "회의 음성 파일",
+            type=["mp3", "wav", "m4a", "mp4", "webm"],
+            help="최대 50MB의 녹음 파일을 사용하세요. 25MB 초과 파일은 자동 분할해 전사합니다.",
+        )
+        audio_too_large = bool(audio_file and audio_file.size > MAX_FILE_BYTES)
+        if audio_too_large:
+            st.error("음성 파일은 최대 50MB까지 업로드할 수 있습니다.")
+        elif audio_file:
+            st.caption(f"선택한 파일 크기: {audio_file.size / 1024 / 1024:.1f}MB")
+        can_analyze = audio_file is not None and not audio_too_large
+    elif input_method == "전사문 파일":
+        transcript_file = st.file_uploader(
+            "전사문 파일",
+            type=["txt", "md"],
+            help="UTF-8 또는 CP949로 저장된 2MB 이하의 txt, md 파일을 사용하세요.",
+        )
+        can_analyze = transcript_file is not None
+        st.caption("음성 전사 비용 없이 업로드한 텍스트부터 바로 분석합니다.")
+    else:
+        transcript_text = st.text_area(
+            "전사문 붙여넣기",
+            height=260,
+            placeholder="회의 또는 업무 인터뷰 전사문을 여기에 붙여 넣으세요.",
+        )
+        can_analyze = bool(transcript_text.strip())
+        st.caption("붙여넣은 전사문은 별도 파일로 저장하지 않습니다.")
+
+    analyze = st.button(
+        "분석 시작",
+        type="primary",
+        disabled=not can_analyze,
+        use_container_width=True,
+    )
+
+    if analyze:
+        if not api_key.strip() and not env_key_available:
+            st.error("왼쪽 API 설정에서 OpenAI API 키를 입력해 주세요.")
+        else:
+            temp_path: Path | None = None
+            status_box = st.status("분석을 시작합니다...", expanded=True)
+
+            def progress(step: str) -> None:
+                status_box.write(f"✓ {STEP_LABELS.get(step, step)}")
+
+            try:
+                if input_method == "음성 파일" and audio_file is not None:
+                    temp_path = _save_upload(audio_file, settings.upload_dir)
+                    result = run_meeting_agent(
+                        str(temp_path),
+                        audio_file.name,
+                        publish_to_notion,
+                        progress_callback=progress,
+                        api_key=api_key or None,
+                        chat_model=chat_model,
+                        transcribe_model=transcribe_model,
+                        report_template=report_template,
+                        settings=settings,
+                    )
+                    source_name = audio_file.name
+                else:
+                    if input_method == "전사문 파일" and transcript_file is not None:
+                        provided_transcript = decode_transcript_file(
+                            transcript_file.getvalue(), transcript_file.name
+                        )
+                        source_name = transcript_file.name
+                    else:
+                        provided_transcript = transcript_text.strip()
+                        source_name = "직접 입력"
+                    result = run_transcript_agent(
+                        provided_transcript,
+                        source_name,
+                        publish_to_notion,
+                        progress_callback=progress,
+                        api_key=api_key or None,
+                        chat_model=chat_model,
+                        report_template=report_template,
+                        settings=settings,
+                    )
+                st.session_state.pipeline_result = result
+                st.session_state.uploaded_filename = source_name
+                st.session_state.last_error = result.errors[0] if result.errors else None
+                final_state = "complete" if result.status != PipelineStatus.FAILED else "error"
+                final_label = (
+                    "추가 정보가 필요합니다."
+                    if result.status == PipelineStatus.NEEDS_INPUT
+                    else "분석이 완료되었습니다."
+                )
+                status_box.update(
+                    label=final_label if final_state == "complete" else "분석에 실패했습니다.",
+                    state=final_state,
+                    expanded=final_state == "error",
+                )
+            except InputValidationError as exc:
+                st.session_state.last_error = str(exc)
+                st.error(st.session_state.last_error)
+                status_box.update(label="전사문 파일 확인 필요", state="error")
+            except OSError:
+                st.session_state.last_error = "업로드 파일을 읽거나 임시 저장하지 못했습니다."
+                st.error(st.session_state.last_error)
+                status_box.update(label="파일 저장 실패", state="error")
+            finally:
+                if temp_path and temp_path.exists():
+                    try:
+                        temp_path.unlink()
+                    except OSError:
+                        logging.getLogger(__name__).warning("temporary_upload_cleanup_failed")
+
+    result = st.session_state.pipeline_result
+    if result:
+        st.divider()
+        st.subheader("분석 결과")
+        _show_result(result)
+        apply_answers, proceed_unknowns, answers = _show_rpa_clarification_form(result)
+        if apply_answers or proceed_unknowns:
+            if not api_key.strip() and not env_key_available:
+                st.error("왼쪽 API 설정에서 OpenAI API 키를 입력해 주세요.")
+            elif apply_answers and not answers:
+                st.warning("답변을 하나 이상 입력하거나 ‘미정으로 계속’을 선택해 주세요.")
+            else:
+                status_box = st.status("추가 답변을 반영합니다...", expanded=True)
+
+                def resume_progress(step: str) -> None:
+                    status_box.write(f"✓ {STEP_LABELS.get(step, step)}")
+
+                updated = continue_rpa_analysis(
+                    result,
+                    answers,
+                    proceed_with_unknowns=proceed_unknowns,
+                    progress_callback=resume_progress,
+                    api_key=api_key or None,
+                    chat_model=chat_model,
+                    settings=settings,
+                )
+                st.session_state.pipeline_result = updated
+                state = "error" if updated.status == PipelineStatus.FAILED else "complete"
+                status_box.update(
+                    label=(
+                        "추가 답변 반영에 실패했습니다."
+                        if state == "error"
+                        else "추가 답변 반영이 완료되었습니다."
+                    ),
+                    state=state,
+                    expanded=state == "error",
+                )
+                st.rerun()
+
+
+if __name__ == "__main__":
+    main()
