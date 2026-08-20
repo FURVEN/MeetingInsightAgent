@@ -125,6 +125,34 @@ uv run streamlit run app.py
 .venv\Scripts\python -m streamlit run app.py
 ```
 
+## Streamlit Community Cloud 배포
+
+배포된 앱의 사용자는 Python, FFmpeg 또는 별도 프로그램을 설치하지 않는다.
+Streamlit Community Cloud가 배포 과정에서 다음 파일을 읽어 서버 의존성을 자동 설치한다.
+
+- `requirements.txt`: 현재 Python 프로젝트와 OpenAI·Agents SDK·Notion·Streamlit 의존성
+- `packages.txt`: 25MB 초과 음성을 분할하기 위한 FFmpeg
+- `.streamlit/config.toml`: 음성 파일 업로드 상한 50MB
+
+GitHub 저장소는 Private으로 유지해도 배포할 수 있으며, 저장소 공개 범위와 앱 공개 범위는
+별도로 설정한다. 소수 사용자만 쓸 때는 앱을 Private으로 두고 이메일로 초대하고, 링크를
+받은 사람이 로그인 없이 사용해야 할 때만 Streamlit 앱을 Public으로 전환한다.
+
+배포 절차는 다음과 같다.
+
+1. [Streamlit Community Cloud](https://share.streamlit.io/)에 GitHub 계정으로 로그인한다.
+2. Private 저장소 접근 권한을 허용하고 `FURVEN/MeetingInsightAgent`를 선택한다.
+3. Branch는 `main`, Main file path는 `app.py`로 지정한다.
+4. Advanced settings에서 Python 3.11을 선택한다.
+5. 서버 공용 `OPENAI_API_KEY`, `NOTION_TOKEN`, `NOTION_PARENT_PAGE_ID`는 등록하지 않는다.
+6. 배포 후 Sharing에서 앱을 Private으로 유지하거나 필요한 경우에만 Public으로 변경한다.
+
+이 앱은 각 사용자가 화면에 자신의 OpenAI API Key와 Notion 연결 정보를 입력하는 방식이다.
+공용 서버 키를 등록하면 Public 앱 방문자가 관리자 키를 간접적으로 사용할 수 있으므로,
+공용 키를 제공하려는 별도 운영 정책과 인증 장치가 없는 한 Streamlit Secrets도 비워 둔다.
+업로드 파일은 처리 중 임시 디스크에만 저장하고 작업 직후 삭제하며, 서버 재시작 후 유지할
+데이터베이스나 영구 파일 저장소는 사용하지 않는다.
+
 브라우저에서 API 키를 입력하고 다음 입력 방식 중 하나를 선택한다.
 
 - 음성 파일: 50MB 이하의 `mp3`, `wav`, `m4a`, `mp4`, `webm`

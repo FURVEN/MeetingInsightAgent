@@ -1,4 +1,5 @@
 .env
+.streamlit/secrets.toml
 .venv/
 __pycache__/
 *.py[cod]
@@ -22,4 +23,3 @@ work/uploads/*
 
 generated/
 reports/
-
