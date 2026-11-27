@@ -12,7 +12,8 @@ import json
 from meeting_agent.schemas import PipelineResult, RpaBusinessAnalysisBatch, RpaBusinessAnalysisReport
 
 SEPARATORS = ("=", "→", "->")
-MAX_TERM_LENGTH = 30
+MAX_TERM_WORDS = 2
+MAX_STANDARD_LENGTH = 20
 STT_HINT_LIMIT = 300
 
 
@@ -47,8 +48,14 @@ def glossary_candidates(result: PipelineResult) -> dict[str, str]:
     candidates: dict[str, str] = {}
     for report in _reports(result):
         for item in report.interpretations:
-            if (item.kind == "용어" and len(item.original) <= MAX_TERM_LENGTH
-                    and item.original not in result.glossary):
+            # A glossary entry maps a word to a term; phrase-level readings stay in the notes.
+            is_term = (
+                item.kind == "용어"
+                and len(item.original.split()) <= MAX_TERM_WORDS
+                and len(item.interpreted) <= MAX_STANDARD_LENGTH
+                and not item.interpreted.rstrip().endswith((".", "다"))
+            )
+            if is_term and item.original not in result.glossary:
                 candidates.setdefault(item.original, item.interpreted)
     return candidates
 

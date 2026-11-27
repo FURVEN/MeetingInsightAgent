@@ -123,6 +123,8 @@ def test_glossary_text_round_trip_and_stt_hint() -> None:
 def test_glossary_candidates_come_from_term_readings_not_yet_saved(rpa_report, rpa_task_batch) -> None:
     report = rpa_report.model_copy(update={"interpretations": [
         reading("이알피", "ERP"), reading("씨에스브이", "CSV"), reading("거기다", "공유 폴더", kind="지시·생략"),
+        reading("가상 은행 포탈에서 받는 씨에스브이 파일", "가상 은행 포털의 CSV 파일"),  # a phrase, not a term
+        reading("포탈", "포털에서 받은 파일로 해석한다."),  # an explanation, not a standard term
     ]})
     batch = RpaBusinessAnalysisBatch(title="t", task_segments=rpa_task_batch.tasks, reports=[report])
     result = PipelineResult(request_id="r", status=PipelineStatus.COMPLETED, report=batch, glossary={"이알피": "ERP"})
