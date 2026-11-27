@@ -164,6 +164,25 @@ class DevChecklistItem(BaseModel):
         return "" if value is None else str(value).strip()
 
 
+class TranscriptInterpretation(BaseModel):
+    """How a garbled or colloquial passage was read, so an analyst can verify it."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    original: str = Field(description="원문 구절을 오타·띄어쓰기까지 그대로 복사")
+    interpreted: str = Field(description="문맥으로 해석한 의미")
+    kind: Literal["용어", "지시·생략", "문장"] = Field(
+        description="용어: 오인식·약어 용어 복원, 지시·생략: 그거·거기 등 대상 연결, 문장: 끊긴 문장 이어 읽기"
+    )
+    basis: str = Field(description="해석 근거가 된 앞뒤 문맥")
+    confidence: Literal["높음", "낮음"]
+
+    @field_validator("original", "interpreted", "basis", mode="before")
+    @classmethod
+    def strip_text(cls, value: object) -> str:
+        return "" if value is None else str(value).strip()
+
+
 class RpaBusinessAnalysisReport(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -195,6 +214,7 @@ class RpaBusinessAnalysisReport(BaseModel):
     action_items: list[ActionItem] = Field(default_factory=list)
     # Defaults to empty so work files saved before the checklist existed still load.
     dev_checklist: list[DevChecklistItem] = Field(default_factory=list)
+    interpretations: list[TranscriptInterpretation] = Field(default_factory=list)
 
     @field_validator("title", "process_name", "purpose", "current_process_summary")
     @classmethod
@@ -413,6 +433,7 @@ class WorkflowState(TypedDict, total=False):
     transcript_warnings: list[str]
     classification: MeetingClassification
     task_name_hints: list[str]
+    glossary: dict[str, str]
     task_reviews: dict[str, RpaReviewDecision]
     deferred_fields: list[str]
     changed_tasks: list[str]
@@ -478,10 +499,10 @@ class PipelineResult(BaseModel):
     interview_sources: list[InterviewSource] = Field(default_factory=list)
 
     def transcript_source_label(self, quote: str) -> str:
+        from meeting_agent.text_match import locate
+
         text = self.transcript or ""
-        needle = " ".join(quote.split())
-        matches = [s.label for s in self.interview_sources
-                   if needle and needle in " ".join(text[s.start:s.end].split())]
+        matches = [s.label for s in self.interview_sources if locate(quote, text[s.start:s.end])]
         return " / ".join(matches) or "전사문"
 
     request_id: str
@@ -491,6 +512,8 @@ class PipelineResult(BaseModel):
     classification: MeetingClassification | None = None
     transcript: str | None = None
     task_name_hints: list[str] = Field(default_factory=list)
+    # Spoken or misrecognized form -> standard term, confirmed by the analyst after a first pass.
+    glossary: dict[str, str] = Field(default_factory=dict)
     task_reviews: dict[str, RpaReviewDecision] = Field(default_factory=dict)
     deferred_fields: list[str] = Field(default_factory=list)
     report: GeneratedReport | None = None

@@ -17,6 +17,7 @@ from meeting_agent.config import CHAT_MODELS, Settings
 from meeting_agent.errors import PublishError
 from meeting_agent.integrations.notion import publish_report
 from meeting_agent.followup import Followup, task_followups
+from meeting_agent.glossary import format_glossary, glossary_candidates, parse_glossary
 from meeting_agent.errors import ConfigurationError, InputValidationError
 from meeting_agent.workflows.input_validation import MAX_FILE_BYTES
 from meeting_agent.dev_checklist import DONE_STATUSES
@@ -328,6 +329,30 @@ def _show_evidence(result: PipelineResult, groups: list[str] | None = None) -> N
                     st.text(item.citation.quote)
                 else:
                     st.caption("근거 확인 필요")
+
+
+def _show_glossary(result: PipelineResult) -> None:
+    """Let the analyst confirm term readings once, for every later interview and review."""
+
+    candidates = glossary_candidates(result)
+    if not result.glossary and not candidates:
+        return
+    label = f"용어집 · 저장 {len(result.glossary)}개" + (f" · 새 후보 {len(candidates)}개" if candidates else "")
+    with st.expander(label, expanded=bool(candidates) and not result.glossary):
+        st.caption(
+            "분석 중 해석한 용어를 후보로 채워 두었습니다. `원문 표현 = 표준 용어` 형식으로 확인·수정해 저장하면 "
+            "다음 인터뷰 자료의 음성 전사, 변경점 비교, 답변 반영에 힌트로 쓰고 작업 파일에도 저장합니다."
+        )
+        text = st.text_area(
+            "용어집",
+            format_glossary({**result.glossary, **candidates}),
+            height=160,
+            key=f"glossary-{result.request_id}",
+            label_visibility="collapsed",
+        )
+        if st.button("용어집 저장", key=f"glossary-save-{result.request_id}"):
+            st.session_state.pipeline_result = result.model_copy(update={"glossary": parse_glossary(text)})
+            st.rerun()
 
 
 def _show_rpa_tasks(result: PipelineResult, batch: RpaBusinessAnalysisBatch) -> None:
@@ -706,6 +731,20 @@ def main() -> None:
         can_analyze = bool(transcript_text.strip())
         st.caption("붙여넣은 전사문은 별도 파일로 저장하지 않습니다.")
 
+    previous = st.session_state.pipeline_result
+    with st.expander("용어집 (선택)", expanded=False):
+        st.caption(
+            "보통 첫 분석 뒤 결과 화면에서 저장합니다. 이미 아는 시스템명·업무 용어가 있으면 "
+            "`원문 표현 = 표준 용어` 형식으로 한 줄에 하나씩 적으세요. 음성 전사와 분석에서 해석 힌트로만 씁니다."
+        )
+        glossary_text = st.text_area(
+            "용어집 입력",
+            format_glossary(previous.glossary) if previous else "",
+            placeholder="이알피 = ERP\n씨에스브이 = CSV",
+            label_visibility="collapsed",
+        )
+    glossary = parse_glossary(glossary_text)
+
     task_name_hints = []
     if report_template == ReportTemplate.RPA_BUSINESS_ANALYSIS:
         names = st.text_area("과제명 (선택)", placeholder="거래내역 다운로드\n거래내역 대사",
@@ -745,6 +784,7 @@ def main() -> None:
                         transcribe_model=transcribe_model,
                         report_template=report_template,
                         task_name_hints=task_name_hints,
+                        glossary=glossary,
                         settings=notion_settings,
                     )
                 else:
@@ -754,7 +794,7 @@ def main() -> None:
                             [(f.name, day, f.getvalue()) for f, day in zip(uploads, dates, strict=True)],
                             OpenAI(api_key=settings.resolve_openai_api_key(api_key or None)),
                             settings.resolve_transcribe_model(transcribe_model),
-                            settings.min_transcript_length, status_box.write,
+                            settings.min_transcript_length, status_box.write, glossary,
                         )
                     elif input_method == "전사문 파일" and transcript_file is not None:
                         provided_transcript = decode_transcript_file(
@@ -770,6 +810,7 @@ def main() -> None:
                         chat_model=chat_model,
                         report_template=report_template,
                         task_name_hints=task_name_hints,
+                        glossary=glossary,
                         settings=notion_settings,
                     )
                     result.interview_sources = sources
@@ -829,6 +870,7 @@ def main() -> None:
                 apply_assignment = st.form_submit_button("선택한 과제에 반영")
         if succeeded:
             _show_result_tabs(result, notion_settings)
+            _show_glossary(result)
         show_continuation(result, settings, api_key, chat_model, transcribe_model)
         deferred = st.session_state.get("defer-" + result.request_id, [])
         if apply_answers or proceed_unknowns or (apply_assignment and assignments):

@@ -57,7 +57,8 @@ def test_answer_and_transcript_evidence_must_belong_to_original_task(rpa_report,
         "answer_sources": {answer_key: "부분 입금은 담당자가 확인한다."},
         "citations": citations,
     }, batch)
-    assert [r.citation for r in rows if r.citation] == citations[:1]
+    # The matched quote is shown exactly as the answer wrote it, not as the model copied it.
+    assert [r.citation for r in rows if r.citation] == [citations[0].model_copy(update={"quote": "부분 입금은 담당자가"})]
     assert any("exceptions.9" in error for error in errors)
 
 

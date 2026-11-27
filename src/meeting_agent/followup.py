@@ -5,6 +5,8 @@ from dataclasses import dataclass
 from meeting_agent.dev_checklist import CHECKLIST_BY_KEY
 from meeting_agent.schemas import PipelineResult, RpaBusinessAnalysisBatch
 
+INTERPRETATION_TOPIC = "원문 해석 확인"
+
 
 @dataclass(frozen=True)
 class Followup:
@@ -46,7 +48,8 @@ def task_followups(result: PipelineResult, task_id: str) -> list[Followup]:
             if any(k.startswith(field + ".round") for k in result.answer_sources):
                 continue
             label = "우선 질문" if field in priority and field not in result.deferred_fields else "현업 확인 필요"
-            topic = CHECKLIST_BY_KEY[q.field].label if q.field in CHECKLIST_BY_KEY else ""
+            topic = (CHECKLIST_BY_KEY[q.field].label if q.field in CHECKLIST_BY_KEY
+                     else INTERPRETATION_TOPIC if q.field.startswith("interpretation_") else "")
             rows.append(Followup("question:" + q.field, label, q.question, q.reason, topic=topic))
         for c in review.conflicts:
             sources = [segment.source_text, *(v for k, v in result.answer_sources.items() if k.startswith(task_id + "."))]

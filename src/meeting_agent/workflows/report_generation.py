@@ -17,6 +17,7 @@ from meeting_agent.agents import (
 )
 from meeting_agent.agents.runtime import AgentRunner
 from meeting_agent.errors import ReportGenerationError, openai_failure_reason
+from meeting_agent.text_match import locate
 from meeting_agent.prompts import (
     report_input,
     rpa_task_analysis_input,
@@ -73,12 +74,14 @@ def segment_rpa_tasks(
     try:
         task_batch = runner.run(
             create_rpa_segmenter_agent(model),
-            rpa_task_segmentation_input(state["transcript"], max_tasks, state.get("task_name_hints")),
+            rpa_task_segmentation_input(state["transcript"], max_tasks, state.get("task_name_hints"), state.get("glossary")),
             RpaTaskBatch,
         )
         transcript = state["transcript"]
         hints = state.get("task_name_hints", [])
-        ambiguous = list(dict.fromkeys(q for q in task_batch.ambiguous_excerpts if q.strip() and q in transcript))
+        # Excerpts are stored as the transcript's own spans, so a model that tidied the
+        # spacing of a messy transcript does not lose the excerpt (or the whole task).
+        ambiguous = list(dict.fromkeys(span for q in task_batch.ambiguous_excerpts if (span := locate(q, transcript))))
         groups = {}
         for task in sorted(task_batch.tasks, key=lambda item: item.order):
             hint = next((name for name in hints if name in (task.matched_hint, task.task_name)), None)
@@ -86,9 +89,10 @@ def segment_rpa_tasks(
             excerpts = task.source_excerpts or [task.source_text]
             verified = []
             for quote in excerpts:
-                if not quote.strip() or quote not in transcript:
+                span = locate(quote, transcript)
+                if not span:
                     continue
-                parts = [quote]
+                parts = [span]
                 for unclear in ambiguous:
                     parts = [piece for part in parts for piece in part.split(unclear)]
                 verified.extend(piece.strip() for piece in parts if piece.strip() and not any(piece.strip() in q for q in ambiguous))
@@ -136,7 +140,7 @@ def generate_report(state: WorkflowState, runner: AgentRunner, model: str) -> di
                 _parse_report(
                     runner,
                     model,
-                    rpa_task_analysis_input(segment, task_batch.shared_context),
+                    rpa_task_analysis_input(segment, task_batch.shared_context, state.get("glossary")),
                     RpaBusinessAnalysisReport,
                 )
                 for segment in task_batch.tasks
@@ -157,7 +161,7 @@ def generate_report(state: WorkflowState, runner: AgentRunner, model: str) -> di
             output = _parse_report(
                 runner,
                 model,
-                report_input(state["transcript"], state["classification"]),
+                report_input(state["transcript"], state["classification"], state.get("glossary")),
                 report_model,
             )
             report, citations = output.report, output.citations

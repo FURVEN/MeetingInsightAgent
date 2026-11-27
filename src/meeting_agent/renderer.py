@@ -139,8 +139,26 @@ def rpa_unconfirmed_items(report: RpaBusinessAnalysisReport) -> list[str]:
     return missing
 
 
+def _uncertain_readings(report: RpaBusinessAnalysisReport) -> list:
+    return [item for item in report.interpretations if item.confidence == "낮음"]
+
+
 def rpa_followup_count(report: RpaBusinessAnalysisReport) -> int:
-    return len(rpa_unconfirmed_items(report)) + len(_cleaned(report.open_questions))
+    return (
+        len(rpa_unconfirmed_items(report))
+        + len(_cleaned(report.open_questions))
+        + len(_uncertain_readings(report))
+    )
+
+
+def _interpretation_notes(report: RpaBusinessAnalysisReport) -> str:
+    lines = ["_전사문의 오인식·구어·지시 표현을 문맥으로 해석한 내용입니다. 확신이 낮은 해석은 현업 확인 질문에 포함됩니다._", ""]
+    for item in report.interpretations:
+        check = " (확인 필요)" if item.confidence == "낮음" else ""
+        lines.append(f"- ‘{item.original}’ → **{item.interpreted}** · {item.kind} · 확신 {item.confidence}{check}")
+        if item.basis:
+            lines.append(f"  - 근거: {item.basis}")
+    return "\n".join(lines)
 
 
 def _checklist_list(report: RpaBusinessAnalysisReport) -> str:
@@ -204,13 +222,18 @@ def render_rpa_task_section(
 
     unconfirmed = rpa_unconfirmed_items(report)
     questions = _cleaned(report.open_questions)
-    if unconfirmed or questions:
+    uncertain = _uncertain_readings(report)
+    if unconfirmed or questions or uncertain:
         todo = [f"{sub} 확인 필요 사항"]
         if unconfirmed:
             todo.append("**개발 전 확인** " + " · ".join(unconfirmed))
+        if uncertain:
+            todo.append(f"**원문 해석 확인** {len(uncertain)}건 (아래 원문 해석 메모)")
         if questions:
             todo.append(_rpa_numbered(questions))
         parts.append("\n\n".join(todo))
+    if report.interpretations:
+        parts.append(f"{sub} 원문 해석 메모\n\n{_interpretation_notes(report)}")
 
     parts.append(f"{sub} 1. 개발 착수 체크리스트\n\n{_checklist_list(report)}")
     parts.append(

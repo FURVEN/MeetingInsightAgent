@@ -5,6 +5,7 @@ from collections import defaultdict
 from collections.abc import Iterator
 
 from meeting_agent.dev_checklist import CHECKLIST_BY_KEY
+from meeting_agent.text_match import locate
 from meeting_agent.schemas import (
     EvidenceItem, GeneratedReport, MeetingReport, RpaBusinessAnalysisBatch,
     RpaBusinessAnalysisReport, WorkflowState,
@@ -43,7 +44,7 @@ def normalized(text: str) -> str:
 
 
 def check_evidence(state: WorkflowState, report: GeneratedReport) -> tuple[list[EvidenceItem], list[str]]:
-    transcript = normalized(state.get("transcript", ""))
+    transcript = state.get("transcript", "")
     by_field = defaultdict(list)
     for citation in state.get("citations", []):
         by_field[citation.task_id, citation.field].append(citation)
@@ -56,7 +57,7 @@ def check_evidence(state: WorkflowState, report: GeneratedReport) -> tuple[list[
         if report.task_segments != segments or len(report.reports) != len(segments):
             errors.append("분석서의 과제 구분이 원래 과제 목록과 다릅니다.")
         groups = [
-            (s.task_id, f"{s.task_id} · {s.task_name}", [normalized(q) for q in (s.source_excerpts or [s.source_text])], r)
+            (s.task_id, f"{s.task_id} · {s.task_name}", s.source_excerpts or [s.source_text], r)
             for s, r in zip(segments, report.reports)
         ]
 
@@ -66,15 +67,17 @@ def check_evidence(state: WorkflowState, report: GeneratedReport) -> tuple[list[
             candidates = by_field.pop((task_id, field), [])
             match = None
             for citation in candidates:
-                quote = normalized(citation.quote)
                 if citation.source == "transcript":
-                    found = quote in transcript and any(quote in excerpt for excerpt in excerpts)
+                    span = locate(citation.quote, transcript)
+                    found = bool(span) and any(locate(citation.quote, excerpt) for excerpt in excerpts)
                 else:
                     answer = state.get("answer_sources", {}).get(citation.source, "")
                     same_task = citation.source.startswith(task_id + ".") if task_id else isinstance(task_report, RpaBusinessAnalysisReport)
-                    found = same_task and quote in normalized(answer)
-                if quote and found and normalized(citation.claim) == normalized(claim):
-                    match = citation
+                    span = locate(citation.quote, answer)
+                    found = same_task and bool(span)
+                if found and normalized(citation.claim) == normalized(claim):
+                    # Show the analyst the source exactly as written, not the model's tidied copy.
+                    match = citation.model_copy(update={"quote": span})
                     break
             display_group = label.split(" · ")[0] if isinstance(task_report, MeetingReport) else group
             items.append(EvidenceItem(group=display_group, label=label, claim=claim, citation=match))

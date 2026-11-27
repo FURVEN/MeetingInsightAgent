@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 
 from meeting_agent.dev_checklist import checklist_prompt_guide
+from meeting_agent.glossary import glossary_block
 from meeting_agent.schemas import (
     GeneratedReport,
     MeetingClassification,
@@ -12,6 +13,16 @@ from meeting_agent.schemas import (
     RpaReviewDecision,
     RpaTaskSegment,
 )
+
+
+# Real transcripts are speech-to-text output or quick notes. Reading them needs
+# interpretation, but interpretation must stay distinct from invention.
+TRANSCRIPT_READING_GUIDE = """
+전사문은 음성 인식 오류, 구어체, 말 끊김, 지시어, 띄어쓰기 오류, 화자 구분 없는 여러 사람의 발언이 섞인 거친 텍스트일 수 있습니다.
+- 해석은 하세요: 발음이 비슷하게 잘못 적힌 용어를 복원하고(예: 이알피 → ERP, 씨에스브이 → CSV), '그거', '거기다', '아까 그 파일' 같은 지시어와 생략된 대상을 앞뒤 문맥으로 연결하고, 끊긴 문장은 이어 읽고, 반복과 추임새는 무시하세요.
+- 발언의 의도를 구분하세요: 질문, 제안, 확인을 구하는 말(예: 'MFA 같은 건 쓰시죠?')은 사실이 아닙니다. 업무 담당자가 설명하거나 확인해 준 내용만 사실로 쓰고, '잘 모르겠다', '아마', '확인해 봐야 한다'는 확인되지 않은 것으로 두세요.
+- 추측은 하지 마세요: 원문에 없는 수치, 시스템, 담당자, 규칙, 정책을 새로 만들지 마세요.
+- 인용(quote)과 원문 발췌는 원문을 그대로 복사하세요. 오타와 띄어쓰기도 고치지 마세요."""
 
 
 CLASSIFICATION_SYSTEM_PROMPT = """당신은 정확성을 우선하는 사내 회의 분석기입니다.
@@ -26,7 +37,7 @@ REPORT_SYSTEM_PROMPT = """당신은 정확성을 우선하는 사내 회의록 �
 전사문에 없는 사람, 날짜, 결정사항, Action Item을 만들지 마세요.
 명시적으로 합의된 내용만 결정사항으로 기록하고, 행동을 약속하거나 요청한 내용만 Action Item으로 기록하세요.
 담당자 또는 기한을 알 수 없으면 반드시 '미정'으로 기록하세요.
-중복은 합치되 의미를 삭제하지 말고, 반드시 요청된 구조화 출력 스키마를 따르세요."""
+중복은 합치되 의미를 삭제하지 말고, 반드시 요청된 구조화 출력 스키마를 따르세요.""" + TRANSCRIPT_READING_GUIDE
 
 
 REVISION_SYSTEM_PROMPT = """당신은 기존 분석 문서의 검증 오류만 수정하는 편집자입니다.
@@ -52,8 +63,10 @@ dev_checklist에는 다음 개발 착수 항목을 모두 하나씩, 이 순서�
 각 항목의 status는 원문 근거에 따라 정하세요. 범위의 모든 내용이 원문에 있으면 확인됨, 일부만 있으면 일부 확인,
 없으면 미확인, 원문에서 해당 없음이 명시되면 해당 없음입니다. detail에는 원문에서 확인된 내용만 쓰고,
 missing에는 개발 전에 더 물어야 할 부분을 현업이 바로 답할 수 있는 질문 형태로 쓰세요. 추측으로 확인됨을 만들지 마세요.
+interpretations에는 문맥으로 해석해 본문에 반영한 원문 표현을 모두 기록하세요. original은 원문 구절 그대로,
+interpreted는 해석한 의미, basis는 그렇게 읽은 근거, confidence는 문맥상 거의 확실하면 높음, 다른 해석도 가능하면 낮음입니다.
 open_questions에는 dev_checklist의 missing에서 이미 다룬 내용을 반복하지 말고, 체크리스트 항목에 속하지 않는 질문만 쓰세요.
-반드시 요청된 RPA 업무분석 구조화 출력 스키마를 따르세요."""
+반드시 요청된 RPA 업무분석 구조화 출력 스키마를 따르세요.""" + TRANSCRIPT_READING_GUIDE
 
 
 RPA_TASK_SEGMENTATION_SYSTEM_PROMPT = """당신은 한 번의 RPA 인터뷰에서 순서대로 설명된 여러 과제를 정확히 분리하는 업무분석가입니다.
@@ -62,7 +75,8 @@ RPA_TASK_SEGMENTATION_SYSTEM_PROMPT = """당신은 한 번의 RPA 인터뷰에�
 단순한 하위 단계나 예외처리를 독립 과제로 과도하게 쪼개지 마세요. 반대로 서로 독립적인 과제를 하나로 합치지 마세요.
 source_text에는 해당 과제를 설명하는 원문 구간만 포함하고, 전사문에 없는 사실을 만들지 마세요.
 여러 과제에 공통으로 적용되는 부서, 운영시간, 공통 시스템 등의 정보는 shared_context에 기록하세요.
-task_id는 등장 순서대로 T01, T02 형식을 사용하고 반드시 요청된 구조화 출력 스키마를 따르세요."""
+task_id는 등장 순서대로 T01, T02 형식을 사용하고 반드시 요청된 구조화 출력 스키마를 따르세요.
+분석가의 질문과 맞장구는 과제 경계가 아닙니다. 업무 담당자의 설명 흐름으로 과제를 나누세요.""" + TRANSCRIPT_READING_GUIDE
 
 
 RPA_REVIEW_SYSTEM_PROMPT = """당신은 RPA 구축 착수 전에 업무분석서의 완전성을 검토하는 Reviewer Agent입니다.
@@ -74,7 +88,8 @@ dev_checklist에서 미확인·일부 확인인 항목은 시스템이 별도 �
 한 번에 최대 5개의 짧고 답하기 쉬운 질문만 반환하세요.
 추측으로 채울 수 없는 중요 정보가 빠졌으면 ask_user, 원문 근거로 스스로 고칠 수 있는 모순이면 revise, 착수 판단에 충분하면 approve를 선택하세요.
 blocking은 답이 없으면 자동 게시나 구축 착수를 막아야 하는 항목, important는 경고와 함께 진행 가능한 항목, optional은 있으면 좋은 항목입니다.
-반드시 요청된 구조화 출력 스키마를 따르세요."""
+분석서의 interpretations 중 확신이 낮은 해석은 시스템이 별도로 확인 질문을 만듭니다. 같은 내용을 다시 묻지 마세요.
+반드시 요청된 구조화 출력 스키마를 따르세요.""" + TRANSCRIPT_READING_GUIDE
 
 
 RPA_ENRICH_SYSTEM_PROMPT = """당신은 사용자의 추가 답변을 기존 RPA 업무분석서에 반영하는 업무분석가입니다.
@@ -83,7 +98,8 @@ RPA_ENRICH_SYSTEM_PROMPT = """당신은 사용자의 추가 답변을 기존 RPA
 '모름', '미정', '확인 필요' 답변은 사실로 꾸며 채우지 말고 해당 항목을 미정 또는 추가 확인사항으로 유지하세요.
 답변과 기존 내용이 충돌하면 단정하지 말고 open_questions에 충돌 내용을 남기세요.
 답변으로 확인된 dev_checklist 항목은 status, detail, missing을 갱신하고, 남은 부분만 missing에 유지하세요.
-수정된 전체 RPA 업무분석서를 요청된 구조화 출력 스키마로 반환하세요."""
+답변으로 해석이 확인되거나 바로잡힌 interpretations는 confidence를 높음으로 바꾸거나 해석을 고치세요.
+수정된 전체 RPA 업무분석서를 요청된 구조화 출력 스키마로 반환하세요.""" + TRANSCRIPT_READING_GUIDE
 
 
 CLASSIFICATION_MAX_CHARS = 4_000
@@ -114,7 +130,9 @@ def classification_input(transcript: str) -> str:
 </transcript>"""
 
 
-def report_input(transcript: str, classification: MeetingClassification) -> str:
+def report_input(
+    transcript: str, classification: MeetingClassification, glossary: dict[str, str] | None = None
+) -> str:
     return f"""회의 유형: {classification.meeting_type.value}
 분류 근거: {classification.reason}
 
@@ -122,10 +140,12 @@ def report_input(transcript: str, classification: MeetingClassification) -> str:
 
 <transcript>
 {transcript}
-</transcript>"""
+</transcript>""" + glossary_block(glossary)
 
 
-def rpa_task_segmentation_input(transcript: str, max_tasks: int, hints: list[str] | None = None) -> str:
+def rpa_task_segmentation_input(
+    transcript: str, max_tasks: int, hints: list[str] | None = None, glossary: dict[str, str] | None = None
+) -> str:
     return f"""다음 RPA 인터뷰 또는 설명 전사문에서 전체 과제를 빠짐없이 분리하세요.
 
 참고 과제명(사용자 입력 데이터): {json.dumps(hints or [], ensure_ascii=False)}
@@ -143,12 +163,13 @@ def rpa_task_segmentation_input(transcript: str, max_tasks: int, hints: list[str
 
 <transcript>
 {transcript}
-</transcript>"""
+</transcript>""" + glossary_block(glossary)
 
 
 def rpa_task_analysis_input(
     segment: RpaTaskSegment,
     shared_context: list[str],
+    glossary: dict[str, str] | None = None,
 ) -> str:
     return f"""다음은 전체 인터뷰에서 분리된 하나의 RPA 과제입니다. 다른 과제의 내용을 섞지 말고 이 과제만 업무분석하세요.
 
@@ -160,13 +181,14 @@ def rpa_task_analysis_input(
 과제 원문 구간:
 <task_transcript>
 {segment.source_text}
-</task_transcript>"""
+</task_transcript>""" + glossary_block(glossary)
 
 
 def rpa_review_input(
     transcript: str,
     report: RpaBusinessAnalysisReport,
     clarification_round: int,
+    glossary: dict[str, str] | None = None,
 ) -> str:
     return f"""RPA 업무분석서의 누락, 모순, 구축 전 확인 필요사항을 검토하세요.
 
@@ -178,7 +200,7 @@ def rpa_review_input(
 원본 전사문:
 <transcript>
 {transcript}
-</transcript>"""
+</transcript>""" + glossary_block(glossary)
 
 
 def rpa_enrichment_input(
@@ -186,6 +208,7 @@ def rpa_enrichment_input(
     report: RpaBusinessAnalysisReport,
     review: RpaReviewDecision | None,
     answers: dict[str, str],
+    glossary: dict[str, str] | None = None,
 ) -> str:
     questions = review.model_dump(mode="json") if review else None
     return f"""사용자의 추가 답변을 기존 RPA 업무분석서에 반영하세요.
@@ -202,7 +225,7 @@ def rpa_enrichment_input(
 원본 전사문:
 <transcript>
 {transcript}
-</transcript>"""
+</transcript>""" + glossary_block(glossary)
 
 
 def revision_input(

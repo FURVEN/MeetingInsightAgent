@@ -6,17 +6,23 @@ from typing import Any
 
 from meeting_agent.audio_chunking import audio_parts_for_transcription
 from meeting_agent.errors import TranscriptionError
+from meeting_agent.glossary import glossary_hint
 from meeting_agent.schemas import WorkflowState
 
 
 def transcribe_audio(state: WorkflowState, client: Any, model: str) -> dict:
     transcript_parts: list[str] = []
+    hint = glossary_hint(state.get("glossary"))
     try:
         with audio_parts_for_transcription(state["audio_path"]) as audio_parts:
             for index, audio_path in enumerate(audio_parts):
                 request: dict[str, Any] = {"model": model}
-                if index and transcript_parts:
-                    request["prompt"] = transcript_parts[-1][-1000:]
+                # Confirmed terms steer recognition of system names; the previous chunk's
+                # ending keeps context across splits.
+                context = transcript_parts[-1][-(1000 - len(hint)):] if index and transcript_parts else ""
+                prompt = "\n".join(part for part in (hint, context) if part)
+                if prompt:
+                    request["prompt"] = prompt
 
                 with audio_path.open("rb") as audio_file:
                     response = client.audio.transcriptions.create(

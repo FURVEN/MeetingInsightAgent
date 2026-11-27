@@ -61,7 +61,7 @@ def show_continuation(result: PipelineResult, settings: Settings, api_key: str, 
                 with st.spinner("새 자료에서 기존 초안의 변경점을 찾는 중입니다."):
                     text, sources = prepare_interviews(
                         [(f.name, day, f.getvalue()) for f, day in zip(files, dates, strict=True)],
-                        OpenAI(api_key=key), audio_model, 1, st.caption)
+                        OpenAI(api_key=key), audio_model, 1, st.caption, result.glossary)
                     changes = propose_changes(result, text, sources, OpenAIAgentRunner(key), chat_model,
                                               {k: edited for k, (_, edited) in work.edits.items() if edited})
                 st.session_state[pending_key] = (signature, text, sources, changes)

@@ -102,7 +102,24 @@ def detect_rpa_gaps(report: RpaBusinessAnalysisReport) -> list[ClarificationQues
             )
         )
     gaps.extend(_checklist_questions(report))
+    gaps.extend(_interpretation_questions(report))
     return gaps
+
+
+def _interpretation_questions(report: RpaBusinessAnalysisReport) -> list[ClarificationQuestion]:
+    """Ask the business to confirm each interpretation the analyst could not be sure of."""
+
+    return [
+        _question(
+            f"interpretation_{index}",
+            f"‘{item.original}’은(는) ‘{item.interpreted}’라는 뜻이 맞나요?",
+            f"원문을 문맥으로 해석했습니다. 근거: {item.basis}" if item.basis else "원문을 문맥으로 해석했습니다.",
+            QuestionPriority.IMPORTANT,
+            "맞습니다 / 아닙니다, ○○를 말한 것입니다",
+        )
+        for index, item in enumerate(report.interpretations, 1)
+        if item.confidence == "낮음"
+    ]
 
 
 def _checklist_questions(report: RpaBusinessAnalysisReport) -> list[ClarificationQuestion]:
@@ -255,6 +272,7 @@ def review_rpa_completeness(
                         "citations": [e.citation for e in state.get("evidence", []) if e.citation and e.citation.task_id == segment.task_id],
                         "answer_sources": {k: v for k, v in state.get("answer_sources", {}).items() if k.startswith(prefix)},
                         "clarification_round": state.get("clarification_round", 0),
+                        "glossary": state.get("glossary", {}),
                     }, runner, model,
                 )
                 task_review = task_result["rpa_review"]
@@ -350,6 +368,7 @@ def review_rpa_completeness(
                 state["transcript"],
                 report,
                 state.get("clarification_round", 0),
+                state.get("glossary"),
             ) + "\n이 과제의 기존 근거: " + str([c.model_dump() for c in state.get("citations", [])])
             + "\n기존 보충 답변: " + str(state.get("answer_sources", {}))
             + "\n이미 확인된 사실을 묻지 마세요. 질문 reason에는 답에 따라 달라질 설계 결정을 적으세요. "
@@ -422,6 +441,7 @@ def enrich_rpa_report(
                 else None
             )
             task_state: WorkflowState = {
+                "glossary": state.get("glossary", {}),
                 "report": task_report,
                 "transcript": segment.source_text,
                 "clarification_answers": task_answers,
@@ -457,6 +477,7 @@ def enrich_rpa_report(
                 report,
                 state.get("rpa_review"),
                 state.get("answer_sources") or answers,
+                state.get("glossary"),
             ) + f"\n과제 ID: {task_id}\n현재 배정된 원문 구간과 답변으로 보고서 전체를 갱신하세요.",
             CitedReport[RpaBusinessAnalysisReport],
         )

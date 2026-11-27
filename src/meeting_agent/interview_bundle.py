@@ -18,6 +18,7 @@ def prepare_interviews(
     transcribe_model: str,
     min_length: int,
     progress: Callable[[str], None],
+    glossary: dict[str, str] | None = None,
 ) -> tuple[str, list[InterviewSource]]:
     prepared = []
     for index, (filename, day, content) in enumerate(files, 1):
@@ -46,7 +47,7 @@ def prepare_interviews(
                 path = Path(tmp) / f"{i}{suffix}"
                 path.write_bytes(content)
                 try:
-                    text = transcribe_audio({"audio_path": str(path)}, audio_client, transcribe_model)["transcript"]
+                    text = transcribe_audio({"audio_path": str(path), "glossary": glossary or {}}, audio_client, transcribe_model)["transcript"]
                 except MeetingAgentError as exc:
                     raise InputValidationError(f"{label} — {exc}") from exc
                 finally:

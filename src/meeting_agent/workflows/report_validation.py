@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 from meeting_agent.dev_checklist import DEV_CHECKLIST_KEYS
+from meeting_agent.text_match import locate
 from meeting_agent.workflows.evidence import check_evidence
 from meeting_agent.schemas import (
     ActionItem,
     DevChecklistItem,
+    TranscriptInterpretation,
     WorkflowState,
     MeetingReport,
     RpaBusinessAnalysisBatch,
@@ -119,6 +121,24 @@ def normalize_dev_checklist(items: list[DevChecklistItem]) -> list[DevChecklistI
     return normalized
 
 
+def ground_interpretations(
+    items: list[TranscriptInterpretation], sources: list[str]
+) -> list[TranscriptInterpretation]:
+    """Keep interpretations whose original phrase is in the task's own source text.
+
+    The original is replaced by the source span as written, and duplicates are dropped.
+    """
+
+    grounded: dict[str, TranscriptInterpretation] = {}
+    for item in items:
+        if not item.interpreted:
+            continue
+        span = next((found for source in sources if (found := locate(item.original, source))), None)
+        if span and span not in grounded:
+            grounded[span] = item.model_copy(update={"original": span})
+    return list(grounded.values())
+
+
 def _validate_rpa_report(
     report: RpaBusinessAnalysisReport,
 ) -> tuple[RpaBusinessAnalysisReport, list[str]]:
@@ -164,6 +184,10 @@ def _validate_rpa_report(
     return report.model_copy(update=updates), errors
 
 
+def _answers_for(state: WorkflowState, task_id: str) -> list[str]:
+    return [v for k, v in state.get("answer_sources", {}).items() if k.startswith(task_id + ".")]
+
+
 def validate_report(state: WorkflowState) -> dict:
     report = state["report"]
     if isinstance(report, RpaBusinessAnalysisBatch):
@@ -173,6 +197,10 @@ def validate_report(state: WorkflowState) -> dict:
             report.task_segments, report.reports, strict=True
         ):
             normalized, task_errors = _validate_rpa_report(task_report)
+            sources = [*(segment.source_excerpts or [segment.source_text]), *_answers_for(state, segment.task_id)]
+            normalized = normalized.model_copy(
+                update={"interpretations": ground_interpretations(normalized.interpretations, sources)}
+            )
             normalized_reports.append(normalized)
             errors.extend(
                 f"[{segment.task_id} {segment.task_name}] {error}"
@@ -181,6 +209,10 @@ def validate_report(state: WorkflowState) -> dict:
         normalized_report = report.model_copy(update={"reports": normalized_reports})
     elif isinstance(report, RpaBusinessAnalysisReport):
         normalized_report, errors = _validate_rpa_report(report)
+        sources = [state.get("transcript", ""), *state.get("answer_sources", {}).values()]
+        normalized_report = normalized_report.model_copy(
+            update={"interpretations": ground_interpretations(normalized_report.interpretations, sources)}
+        )
     else:
         normalized_report, errors = _validate_meeting_report(state, report)
 
