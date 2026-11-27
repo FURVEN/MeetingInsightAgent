@@ -1,0 +1,51 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+Meeting Insight Agent is a Streamlit PoC that turns interview/meeting audio or transcripts into either a general meeting report or per-task RPA business-analysis drafts, using the OpenAI Agents SDK with code-driven orchestration. User-facing strings, prompts, and design docs are in Korean; `미정` is the sentinel for "not stated in the source".
+
+Repository guidelines shared with Codex (structure, style, setup, verification, commit/PR rules) live in `AGENTS.md` and are imported here:
+
+@AGENTS.md
+
+`outputs/CODEX_DEVELOPMENT_SPEC_KO.md` is the single source of truth for design and policy: when behavior changes, update it (and `README.md`) in the same change. `outputs/CODE_REVIEW_KO.md` contains review notes — treat them as suggestions and verify against the spec and current code.
+
+## Commands
+
+Setup and the three verification commands are in `AGENTS.md`. The `src/` layout means the package must be installed editable (`pip install -e '.[dev]'`) for tests to import `meeting_agent`; FFmpeg is needed only to split audio over 25 MB. On Windows use `.venv\Scripts\python -m ...`.
+
+Single test:
+
+```sh
+python -m pytest tests/test_workflow.py::test_happy_path_reaches_completed
+```
+
+No linter or formatter is configured. Configuration comes from `.env` (see `.env.example`) via `Settings` in `config.py`; the API key and Notion credentials can also be entered in the UI and are session-only.
+
+## Architecture
+
+Dependency direction is fixed: `app.py` (UI) → `service.py` → `workflows/meeting.py` (`MeetingWorkflow`) → `agents/`, `tools/`, `integrations/`. Agent definitions must not import UI or Notion code. Only `agents/runtime.py` (`OpenAIAgentRunner`) calls `Runner.run_sync`; everything else depends on the `AgentRunner` protocol, which is what tests replace.
+
+**State and steps.** `WorkflowState` (a `TypedDict` in `schemas.py`) flows through the pipeline. Workflow step functions in `workflows/` take `(state, runner, model)` and return a dict of changes; `MeetingWorkflow._apply` merges it and reports `current_step` to the UI progress callback. All branching, retry limits, the human-in-the-loop pause, and the Notion publish gate live in `MeetingWorkflow._analyze_report` / `run` — not in agents. Handoffs, agent-as-tool, LangGraph, and parallel per-task execution are deliberately out of scope.
+
+**Service boundary.** `service.py` exposes `run_meeting_agent` (audio), `run_transcript_agent` (skips validation/STT), `continue_rpa_analysis` (HITL resume), and `force_publish_to_notion` (user override). They never raise: `MeetingAgentError` subclasses become `FAILED` with a safe message, anything else returns only the request ID. The UI only ever sees `PipelineResult`. Logs carry request ID and exception type, never transcript text, audio bytes, or keys.
+
+**Agents and structured output.** `agents/reporters.py::_agent` wraps report output types (`MeetingReport`, `RpaBusinessAnalysisReport`, `RpaBusinessAnalysisBatch`) in `CitedReport[...]`, appends citation instructions, and strips `default` from the JSON schema for the strict Responses API — so every schema field is effectively required from the model. Report generation retries once on `ValidationError`/`ModelBehaviorError` and maps OpenAI errors to Korean messages in `report_generation.py`. Per-model settings (reasoning effort) are in `runtime.py::model_settings_for`; selectable chat models are `CHAT_MODELS` in `config.py`.
+
+**Evidence checking.** `workflows/evidence.py::target_fields` lists which report fields require citations (decisions, non-`미정` action-item fields, RPA `process_steps.N.action`, `business_rules.N`, `exceptions.N`). A citation passes only if its `claim` equals the final field value and its `quote` is a verbatim (whitespace-normalized) substring of the transcript — and of that task's own excerpts — or of a same-task entry in `answer_sources`. Failures become `validation_errors`, which drive the reviser. Adding a cited field means updating `target_fields`, the citation instructions in `_agent`, and `FakeOpenAI` in `tests/conftest.py`.
+
+**Multi-task RPA flow.** The segmenter's output is normalized in code (`segment_rpa_tasks`): task IDs are reassigned to `T01..`, excerpts not found verbatim in the transcript are dropped, `ambiguous_excerpts` are split out for the user to assign, tasks are merged by user-provided name hints, and the count is capped at `MAX_RPA_TASKS`. Each task is analyzed and revised against its own segment text only. The reviewer (`rpa_review.py`) combines deterministic gap rules (`detect_rpa_gaps`) with an LLM review, caps questions at 5 per round, falls back to rules if the reviewer call fails, and blocks Notion when blocking gaps remain.
+
+**HITL resume.** `continue_rpa_analysis` rebuilds a `WorkflowState` from the previous `PipelineResult` with `resume_rpa_review=True`, runs the enricher, then re-enters `_analyze_report`. Answer keys are `"{task_id}.{field}"`, stored in `answer_sources` with a `.round{n}` suffix; answers like `모름`/`미정`/`현업 확인 필요` become `deferred_fields`.
+
+**Cross-session work files and follow-up interviews.** `workfile.py` serializes a `PipelineResult` plus UI edits into a version-1 JSON (`Workfile`), so changes to `PipelineResult` affect loading of previously saved files. `interview_bundle.prepare_interviews` concatenates dated sources into one transcript with `InterviewSource` character offsets; `propose_changes` (an inline Agent in `workfile.py`) proposes diffs against the previous draft and rejects any change whose quotes are not verbatim; `apply_changes` appends the new text, shifts offsets, and records `accepted_changes`, which `PipelineResult.export_markdown` appends to the report.
+
+**Notion** (`integrations/notion.py`) is optional: one `pages.create` call with the full Markdown under the user's parent page. Failure or missing config yields `COMPLETED_WITH_WARNING` and keeps the Markdown; it never fails the run.
+
+## Tests
+
+`tests/conftest.py::FakeOpenAI` implements the runner contract (`run(agent, prompt, output_type)`) and doubles as the STT client. It returns queued values in call order (classifier → segmenter → analyst per task → reviewer per task …), raises queued exceptions, fails on unexpected extra calls, and auto-wraps plain reports into `CitedReport` with citations quoting the first sentence of the `<transcript>`/`<task_transcript>` block. Inject it through the service functions' `agent_runner=` / `openai_client=` / `notion_client=` / `settings=` parameters.
+
+## Deployment
+
+Streamlit Community Cloud deploys `app.py` from `main`. `requirements.txt` pins `meeting-insight-agent==<version>`; when schemas change, bump the version in both `pyproject.toml` and `requirements.txt` so the hosted runtime reinstalls the package. `packages.txt` installs FFmpeg and `.streamlit/config.toml` sets the 50 MB upload limit.
