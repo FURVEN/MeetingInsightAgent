@@ -4,19 +4,35 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 Meeting Insight Agent is a Streamlit PoC that turns interview/meeting audio or transcripts into either a general meeting report or per-task RPA business-analysis drafts, using the OpenAI Agents SDK with code-driven orchestration. User-facing strings, prompts, and design docs are in Korean; `미정` is the sentinel for "not stated in the source".
 
-Repository guidelines shared with Codex (structure, style, setup, verification, commit/PR rules) live in `AGENTS.md` and are imported here:
+## Working rules
 
-@AGENTS.md
-
-`outputs/CODEX_DEVELOPMENT_SPEC_KO.md` is the single source of truth for design and policy: when behavior changes, update it (and `README.md`) in the same change. `outputs/CODE_REVIEW_KO.md` contains review notes — treat them as suggestions and verify against the spec and current code.
+- `outputs/CODEX_DEVELOPMENT_SPEC_KO.md` is the single source of truth for design and policy. Follow its MVP stages in order and keep the app runnable after each stage. When behavior changes, update it (and `README.md`) in the same change.
+- `outputs/CODE_REVIEW_KO.md` holds review notes. Treat them as suggestions and verify them against the spec and current behavior.
+- Introduce a new framework or a feature the spec excludes only to resolve a concrete blocker.
+- Keep report generation usable when Notion is unavailable.
 
 ## Commands
 
-Setup and the three verification commands are in `AGENTS.md`. The `src/` layout means the package must be installed editable (`pip install -e '.[dev]'`) for tests to import `meeting_agent`; FFmpeg is needed only to split audio over 25 MB. On Windows use `.venv\Scripts\python -m ...`.
-
-Single test:
+Python 3.11+. The `src/` layout means the package must be installed editable for tests to import `meeting_agent`. FFmpeg is needed only to split audio over 25 MB.
 
 ```sh
+python -m venv .venv && source .venv/bin/activate   # Windows: .venv\Scripts\python -m ...
+python -m pip install -e '.[dev]'
+streamlit run app.py
+```
+
+Run all three before submitting:
+
+```sh
+python -m pytest -q
+python -m compileall -q app.py src tests
+python -m pip check
+```
+
+Focused runs:
+
+```sh
+python -m pytest tests/test_workflow.py
 python -m pytest tests/test_workflow.py::test_happy_path_reaches_completed
 ```
 
@@ -24,7 +40,7 @@ No linter or formatter is configured. Configuration comes from `.env` (see `.env
 
 ## Architecture
 
-Dependency direction is fixed: `app.py` (UI) → `service.py` → `workflows/meeting.py` (`MeetingWorkflow`) → `agents/`, `tools/`, `integrations/`. Agent definitions must not import UI or Notion code. Only `agents/runtime.py` (`OpenAIAgentRunner`) calls `Runner.run_sync`; everything else depends on the `AgentRunner` protocol, which is what tests replace.
+Dependency direction is fixed: `app.py` (UI) → `service.py` → `workflows/meeting.py` (`MeetingWorkflow`) → `agents/`, `tools/`, `integrations/`. Place code by role: orchestration in `workflows/`, model-driven classification and reporting in `agents/`, audio transcription in `tools/`, optional publishing in `integrations/`, example inputs in `samples/`. Agent definitions must not import UI or Notion code. Only `agents/runtime.py` (`OpenAIAgentRunner`) calls `Runner.run_sync`; everything else depends on the `AgentRunner` protocol, which is what tests replace.
 
 **State and steps.** `WorkflowState` (a `TypedDict` in `schemas.py`) flows through the pipeline. Workflow step functions in `workflows/` take `(state, runner, model)` and return a dict of changes; `MeetingWorkflow._apply` merges it and reports `current_step` to the UI progress callback. All branching, retry limits, the human-in-the-loop pause, and the Notion publish gate live in `MeetingWorkflow._analyze_report` / `run` — not in agents. Handoffs, agent-as-tool, LangGraph, and parallel per-task execution are deliberately out of scope.
 
@@ -42,9 +58,17 @@ Dependency direction is fixed: `app.py` (UI) → `service.py` → `workflows/mee
 
 **Notion** (`integrations/notion.py`) is optional: one `pages.create` call with the full Markdown under the user's parent page. Failure or missing config yields `COMPLETED_WITH_WARNING` and keeps the Markdown; it never fails the run.
 
-## Tests
+## Code style and tests
 
-`tests/conftest.py::FakeOpenAI` implements the runner contract (`run(agent, prompt, output_type)`) and doubles as the STT client. It returns queued values in call order (classifier → segmenter → analyst per task → reviewer per task …), raises queued exceptions, fails on unexpected extra calls, and auto-wraps plain reports into `CitedReport` with citations quoting the first sentence of the `<transcript>`/`<task_transcript>` block. Inject it through the service functions' `agent_runner=` / `openai_client=` / `notion_client=` / `settings=` parameters.
+Four-space indentation, `snake_case` for modules and functions, `PascalCase` for classes. Follow existing type annotations and reuse the Pydantic models in `schemas.py` for structured reports.
+
+Name test files and functions `test_*`, and always mock OpenAI and Notion calls. `tests/conftest.py::FakeOpenAI` implements the runner contract (`run(agent, prompt, output_type)`) and doubles as the STT client. It returns queued values in call order (classifier → segmenter → analyst per task → reviewer per task …), raises queued exceptions, fails on unexpected extra calls, and auto-wraps plain reports into `CitedReport` with citations quoting the first sentence of the `<transcript>`/`<task_transcript>` block. Inject it through the service functions' `agent_runner=` / `openai_client=` / `notion_client=` / `settings=` parameters.
+
+## Commits and pull requests
+
+- Use a short, descriptive commit subject. Do not add AI attribution trailers (`Co-Authored-By`, session links) or use `claude` in branch names.
+- A pull request describes the affected workflow and the checks you ran. Illustrate UI changes with a sample transcript from `samples/`.
+- Keep credentials, uploaded audio, private transcripts, and generated meeting minutes out of commits and PR attachments.
 
 ## Deployment
 
