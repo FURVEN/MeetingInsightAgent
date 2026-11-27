@@ -110,8 +110,14 @@ def report_input(transcript: str, classification: MeetingClassification) -> str:
 </transcript>"""
 
 
-def rpa_task_segmentation_input(transcript: str, max_tasks: int) -> str:
+def rpa_task_segmentation_input(transcript: str, max_tasks: int, hints: list[str] | None = None) -> str:
     return f"""다음 RPA 인터뷰 또는 설명 전사문에서 전체 과제를 빠짐없이 분리하세요.
+
+참고 과제명(사용자 입력 데이터): {json.dumps(hints or [], ensure_ascii=False)}
+이름은 단서일 뿐이다. 입력 순서와 무관하게 실제 논의된 업무만 분리한다. 별칭은 목적·입출력·단계로
+대조하고 일치하면 matched_hint에 입력명을 그대로 쓴다. 목록 밖 과제도 포함한다.
+같은 과제가 다시 등장하면 한 과제에 모은다. source_excerpts에는 해당 과제의 원문을
+등장순으로 정확히 복사한다. 귀속이 불명확한 발언은 ambiguous_excerpts에만 원문으로 남긴다.
 
 분리 기준:
 1. '첫 번째 과제', '다음 업무' 같은 명시적 경계를 우선합니다.
@@ -189,6 +195,7 @@ def revision_input(
     classification: MeetingClassification,
     report: GeneratedReport,
     validation_errors: list[str],
+    answer_sources: dict[str, str] | None = None,
 ) -> str:
     return f"""현재 회의 유형 분류:
 {classification.model_dump_json(indent=2)}
@@ -204,4 +211,7 @@ def revision_input(
 {transcript}
 </transcript>
 
-검증 오류를 수정한 전체 분석 문서를 반환하세요."""
+보충 답변 출처:
+{json.dumps(answer_sources or {}, ensure_ascii=False)}
+
+과제 ID와 구간을 유지하고 검증 오류를 수정한 전체 분석 문서를 반환하세요."""

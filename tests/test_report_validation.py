@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from meeting_agent.schemas import Citation
+from meeting_agent.workflows.evidence import target_fields
 from meeting_agent.workflows.report_validation import validate_report
 from meeting_agent.schemas import (
     ActionItem,
@@ -11,10 +13,18 @@ from meeting_agent.schemas import (
 )
 
 
+def cited_state(report):
+    citations = [
+        Citation(task_id="", field=field, claim=claim, source="transcript", quote=claim)
+        for field, _, claim in target_fields(report)
+    ]
+    return {"report": report, "citations": citations, "transcript": " ".join(c.quote for c in citations)}
+
+
 def test_valid_report_has_no_errors(
     report: MeetingReport, classification: MeetingClassification
 ) -> None:
-    result = validate_report({"report": report, "classification": classification})
+    result = validate_report({**cited_state(report), "classification": classification})
     assert result["validation_errors"] == []
 
 
@@ -52,6 +62,6 @@ def test_blank_fields_are_reported(classification: MeetingClassification) -> Non
 def test_rpa_report_is_validated_independently(
     rpa_report: RpaBusinessAnalysisReport,
 ) -> None:
-    result = validate_report({"report": rpa_report})
+    result = validate_report(cited_state(rpa_report))
     assert result["validation_errors"] == []
     assert result["report"].process_name == "거래내역 대사"

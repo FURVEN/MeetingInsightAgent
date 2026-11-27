@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+
 from meeting_agent.agents import (
     create_meeting_writer_agent,
     create_report_reviser_agent,
@@ -18,6 +19,7 @@ from meeting_agent.prompts import (
 )
 from meeting_agent.schemas import (
     WorkflowState,
+    CitedReport,
     MeetingReport,
     ReportTemplate,
     RpaBusinessAnalysisBatch,
@@ -45,12 +47,12 @@ def _parse_report(
     model: str,
     user_prompt: str,
     report_model: type[MeetingReport] | type[RpaBusinessAnalysisReport],
-) -> MeetingReport | RpaBusinessAnalysisReport:
+) -> CitedReport:
     if report_model is MeetingReport:
         agent = create_meeting_writer_agent(model)
     else:
         agent = create_rpa_analyst_agent(model)
-    return runner.run(agent, user_prompt, report_model)
+    return runner.run(agent, user_prompt, CitedReport[report_model])
 
 
 def segment_rpa_tasks(
@@ -62,17 +64,41 @@ def segment_rpa_tasks(
     try:
         task_batch = runner.run(
             create_rpa_segmenter_agent(model),
-            rpa_task_segmentation_input(state["transcript"], max_tasks),
+            rpa_task_segmentation_input(state["transcript"], max_tasks, state.get("task_name_hints")),
             RpaTaskBatch,
         )
-        ordered_tasks = sorted(task_batch.tasks, key=lambda item: item.order)
-        total_tasks = len(ordered_tasks)
-        selected_tasks = ordered_tasks[:max_tasks]
-        normalized_tasks = [
-            task.model_copy(update={"task_id": f"T{index:02d}", "order": index})
-            for index, task in enumerate(selected_tasks, start=1)
-        ]
-        task_batch = task_batch.model_copy(update={"tasks": normalized_tasks})
+        transcript = state["transcript"]
+        hints = state.get("task_name_hints", [])
+        ambiguous = list(dict.fromkeys(q for q in task_batch.ambiguous_excerpts if q.strip() and q in transcript))
+        groups = {}
+        for task in sorted(task_batch.tasks, key=lambda item: item.order):
+            hint = next((name for name in hints if name in (task.matched_hint, task.task_name)), None)
+            name = hint or task.task_name
+            excerpts = task.source_excerpts or [task.source_text]
+            verified = []
+            for quote in excerpts:
+                if not quote.strip() or quote not in transcript:
+                    continue
+                parts = [quote]
+                for unclear in ambiguous:
+                    parts = [piece for part in parts for piece in part.split(unclear)]
+                verified.extend(piece.strip() for piece in parts if piece.strip() and not any(piece.strip() in q for q in ambiguous))
+            if verified:
+                if name not in groups:
+                    groups[name] = (task, hint, [])
+                groups[name][2].extend(verified)
+
+        total_tasks = len(groups)
+        normalized_tasks = []
+        for name, (task, hint, excerpts) in list(groups.items())[:max_tasks]:
+            verified = sorted(set(excerpts), key=transcript.index)
+            index = len(normalized_tasks) + 1
+            normalized_tasks.append(task.model_copy(update={
+                "task_id": f"T{index:02d}", "order": index, "matched_hint": hint,
+                "task_name": name, "source_text": "\n".join(verified),
+                "source_excerpts": verified if task.source_excerpts or hints or len(verified) > 1 else [],
+            }))
+        task_batch = task_batch.model_copy(update={"tasks": normalized_tasks, "ambiguous_excerpts": ambiguous})
     except Exception as exc:
         raise ReportGenerationError(
             f"RPA 과제 구간을 분리하지 못했습니다. 한 번에 최대 {max_tasks}개 과제를 지원합니다."
@@ -97,7 +123,7 @@ def generate_report(state: WorkflowState, runner: AgentRunner, model: str) -> di
             task_batch = state.get("rpa_task_batch")
             if task_batch is None:
                 raise ValueError("RPA 과제 분리 결과가 없습니다.")
-            reports = [
+            outputs = [
                 _parse_report(
                     runner,
                     model,
@@ -110,41 +136,73 @@ def generate_report(state: WorkflowState, runner: AgentRunner, model: str) -> di
                 title=task_batch.title,
                 shared_context=task_batch.shared_context,
                 task_segments=task_batch.tasks,
-                reports=reports,
+                reports=[output.report for output in outputs],
             )
+            citations = [
+                citation
+                for task, output in zip(task_batch.tasks, outputs, strict=True)
+                for citation in output.citations
+                if citation.task_id == task.task_id
+            ]
         else:
-            report = _parse_report(
+            output = _parse_report(
                 runner,
                 model,
                 report_input(state["transcript"], state["classification"]),
                 report_model,
             )
+            report, citations = output.report, output.citations
     except Exception as exc:
         raise ReportGenerationError(
             "분석 문서 생성에 실패했습니다. 모델 설정을 확인한 뒤 다시 시도해 주세요."
         ) from exc
-    return {"report": report, "current_step": "report_generated"}
+    return {"report": report, "citations": citations, "current_step": "report_generated"}
 
 
 def revise_report(state: WorkflowState, runner: AgentRunner, model: str) -> dict:
     report_model = _report_model(state)
+    current = state["report"]
+    if isinstance(current, RpaBusinessAnalysisBatch):
+        reports = list(current.reports)
+        citations = list(state.get("citations", []))
+        for index, segment in enumerate(current.task_segments):
+            if state.get("resume_rpa_review") and segment.task_id not in state.get("changed_tasks", []):
+                continue
+            errors = state.get("validation_errors", [])
+            relevant = [error for error in errors if segment.task_id in error]
+            if not relevant and any(task.task_id in error for task in current.task_segments for error in errors):
+                continue
+            local: WorkflowState = {
+                **state, "report": reports[index], "transcript": segment.source_text,
+                "validation_errors": [f"과제 ID: {segment.task_id}", *(relevant or errors)],
+                "answer_sources": {k: v for k, v in state.get("answer_sources", {}).items()
+                                   if k.startswith(segment.task_id + ".")},
+            }
+            fixed = revise_report(local, runner, model)
+            reports[index] = fixed["report"]
+            citations = [c for c in citations if c.task_id != segment.task_id]
+            citations.extend(c for c in fixed["citations"] if c.task_id == segment.task_id)
+        return {"report": current.model_copy(update={"reports": reports}), "citations": citations,
+                "retry_count": state.get("retry_count", 0) + 1, "current_step": "report_revised"}
     try:
         agent = create_report_reviser_agent(model, report_model)
-        report = runner.run(
+        output = runner.run(
             agent,
             revision_input(
                 state["transcript"],
                 state["classification"],
                 state["report"],
                 state.get("validation_errors", []),
+                state.get("answer_sources", {}),
             ),
-            report_model,
+            CitedReport[report_model],
         )
     except Exception as exc:
         raise ReportGenerationError("회의록 자동 수정에 실패했습니다.") from exc
 
     return {
-        "report": report,
+        "report": output.report,
+        "citations": output.citations,
         "retry_count": state.get("retry_count", 0) + 1,
         "current_step": "report_revised",
     }

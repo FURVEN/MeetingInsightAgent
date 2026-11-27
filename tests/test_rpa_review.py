@@ -161,7 +161,7 @@ def test_rpa_pipeline_pauses_and_does_not_publish_missing_analysis(
     )
 
     client = FakeOpenAI(
-        TRANSCRIPT,
+        rpa_task_batch.tasks[0].source_text,
         [classification, rpa_task_batch, _sparse_report(), approved_rpa_review],
     )
     result = run_meeting_agent(
@@ -192,7 +192,7 @@ def test_user_answers_enrich_report_and_resume_without_retranscription(
     audio = tmp_path / "meeting.wav"
     audio.write_bytes(b"fake-audio")
     initial_client = FakeOpenAI(
-        TRANSCRIPT,
+        rpa_task_batch.tasks[0].source_text,
         [classification, rpa_task_batch, _sparse_report(), approved_rpa_review],
     )
     initial = run_meeting_agent(
@@ -239,7 +239,7 @@ def test_blocking_gaps_after_limit_are_warning_and_block_notion(
         max_clarification_rounds=2,
     )
     initial_client = FakeOpenAI(
-        TRANSCRIPT,
+        rpa_task_batch.tasks[0].source_text,
         [classification, rpa_task_batch, _sparse_report(), approved_rpa_review],
     )
     initial = run_meeting_agent(

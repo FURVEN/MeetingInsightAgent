@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from meeting_agent.config import Settings
 from meeting_agent.schemas import (
+    CitedReport,
     InputMode,
     WorkflowState,
     MeetingClassification,
@@ -157,7 +158,7 @@ def test_rpa_template_generates_rpa_analysis(
     audio = tmp_path / "meeting.wav"
     audio.write_bytes(b"fake-audio")
     client = FakeOpenAI(
-        TRANSCRIPT,
+        rpa_task_batch.tasks[0].source_text,
         [classification, rpa_task_batch, rpa_report, approved_rpa_review],
     )
     result = _run(
@@ -174,7 +175,7 @@ def test_rpa_template_generates_rpa_analysis(
     assert len(result["report"].reports) == 1
     assert "## 4. 현행 프로세스 단계" in result["report_markdown"]
     assert client.responses.calls[1]["output_type"] is RpaTaskBatch
-    assert client.responses.calls[2]["output_type"] is RpaBusinessAnalysisReport
+    assert client.responses.calls[2]["output_type"] is CitedReport[RpaBusinessAnalysisReport]
     assert result["rpa_review"].completeness_score == 95
 
 
@@ -213,7 +214,7 @@ def test_one_transcript_generates_one_report_per_rpa_task(
         }
     )
     client = FakeOpenAI(
-        TRANSCRIPT,
+        " ".join(s.source_text for s in task_batch.tasks),
         [
             classification,
             task_batch,
@@ -257,7 +258,7 @@ def test_rpa_task_segmentation_truncates_over_limit_with_warning() -> None:
     client = FakeOpenAI("unused", [task_batch])
 
     result = segment_rpa_tasks(
-        {"transcript": TRANSCRIPT, "warnings": []},
+        {"transcript": " ".join(t.source_text for t in task_batch.tasks), "warnings": []},
         client,
         "test-model",
         max_tasks=2,

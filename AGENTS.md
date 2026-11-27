@@ -1,17 +1,36 @@
-# 작업공간 지침
+# Repository Guidelines
 
-## 주요 과제
+## Project Structure
 
-`outputs/CODEX_DEVELOPMENT_SPEC_KO.md`에 정의된 Meeting Insight Agent를 개발한다.
-이 문서를 현재 코드와 일치하는 단일 구현 기준으로 사용한다. 코드 리뷰 문서는 개선 후보를
-제공하는 참고자료이며, 현재 요구사항과 코드 검증 결과를 우선한다.
+`app.py` is the Streamlit entry point. Under `src/meeting_agent/`, `service.py` connects the UI to the meeting workflow. Put orchestration in `workflows/`, model-driven classification and reporting in `agents/`, audio transcription in `tools/`, and optional Notion publishing in `integrations/`. Use `samples/` for example inputs and `tests/` for automated checks.
 
-## 작업 규칙
+Follow the MVP stages in `outputs/CODEX_DEVELOPMENT_SPEC_KO.md` in order and keep the app runnable after each stage. Treat review notes as suggestions and verify them against the specification and current behavior. Introduce a new framework or an excluded feature only to resolve a concrete blocker. Keep report generation usable when Notion is unavailable.
 
-- 구현 명세서에 적힌 MVP 단계를 순서대로 진행한다.
-- 각 단계가 끝날 때마다 애플리케이션을 실행 가능한 상태로 유지한다.
-- 구체적인 장애 요인이 없다면 제외 기능을 추가하거나 다른 프레임워크를 도입하지 않는다.
-- Notion 게시는 선택 기능으로 유지하고 핵심 파이프라인과 분리한다.
-- API 키, 토큰, 업로드 음성, 전사문, 생성된 회의록을 커밋하지 않는다.
-- 자동 테스트에서는 OpenAI와 Notion 호출을 Mock 처리한다.
-- 완료를 선언하기 전에 구현 명세서의 검증 명령을 실행한다.
+## Local Development
+
+Use Python 3.11 or newer and install FFmpeg for audio splitting. From the repository root, create and activate a virtual environment, install development dependencies, and launch the UI.
+
+```sh
+python -m venv .venv
+source .venv/bin/activate
+python -m pip install -e '.[dev]'
+streamlit run app.py
+```
+
+## Coding Style and Tests
+
+Use four-space indentation, `snake_case` for modules and functions, and `PascalCase` for classes. Follow existing type annotations and reuse the Pydantic models in `schemas.py` for structured reports.
+
+Name pytest files and functions `test_*`. Mock OpenAI and Notion calls in automated tests. For a focused workflow check, run `python -m pytest tests/test_workflow.py`. Before submitting, run all three verification commands in the activated environment.
+
+```sh
+python -m pytest -q                      # Run the full suite
+python -m compileall -q app.py src tests  # Check Python compilation
+python -m pip check                      # Check dependency compatibility
+```
+
+## Commits and Pull Requests
+
+Use a short, descriptive commit subject. Recent history includes `Change Orchestrator` and `Deploy Test`. In a pull request, describe the affected workflow and report the checks you ran. For UI changes, illustrate the behavior with a sample transcript from `samples/`.
+
+Keep credentials, uploaded audio, private transcripts, and generated meeting minutes out of commits and PR attachments.

@@ -13,6 +13,7 @@ from meeting_agent.prompts import (
 )
 from meeting_agent.renderer import render_report_markdown
 from meeting_agent.schemas import (
+    CitedReport,
     ClarificationQuestion,
     WorkflowState,
     PipelineStatus,
@@ -159,7 +160,7 @@ def _merge_questions(
     return sorted(
         merged.values(),
         key=lambda item: (PRIORITY_ORDER[item.priority], item.field),
-    )[:MAX_QUESTIONS_PER_ROUND]
+    )
 
 
 def _rule_score(questions: list[ClarificationQuestion]) -> int:
@@ -235,21 +236,31 @@ def review_rpa_completeness(
     report = state["report"]
     if isinstance(report, RpaBusinessAnalysisBatch):
         task_reviews: list[RpaReviewDecision] = []
-        warnings = list(state.get("warnings", []))
+        cached = state.get("task_reviews", {})
+        reviewed = {}
+        warnings = [w for w in state.get("warnings", []) if not w.startswith("추가 확인 질문 ")]
         for segment, task_report in zip(
             report.task_segments, report.reports, strict=True
         ):
-            task_result = review_rpa_completeness(
-                {
-                    "report": task_report,
-                    "transcript": segment.source_text,
-                    "warnings": [],
-                    "clarification_round": state.get("clarification_round", 0),
-                },
-                runner,
-                model,
-            )
-            task_review = task_result["rpa_review"]
+            prefix = segment.task_id + "."
+            if segment.task_id in cached and segment.task_id not in state.get("changed_tasks", []):
+                task_review = cached[segment.task_id]
+                task_result = {}
+            elif state.get("resume_rpa_review") and segment.task_id not in state.get("changed_tasks", []):
+                task_review = _fallback_review(detect_rpa_gaps(task_report))
+                task_result = {}
+            else:
+                task_result = review_rpa_completeness(
+                    {
+                        "report": task_report, "transcript": segment.source_text,
+                        "citations": [e.citation for e in state.get("evidence", []) if e.citation and e.citation.task_id == segment.task_id],
+                        "answer_sources": {k: v for k, v in state.get("answer_sources", {}).items() if k.startswith(prefix)},
+                        "clarification_round": state.get("clarification_round", 0),
+                    }, runner, model,
+                )
+                task_review = task_result["rpa_review"]
+            task_review = task_review.model_copy(update={"questions": _merge_questions(detect_rpa_gaps(task_report), task_review.questions)})
+            reviewed[segment.task_id] = task_review
             tagged_questions = [
                 question.model_copy(
                     update={
@@ -257,7 +268,9 @@ def review_rpa_completeness(
                         "field": f"{segment.task_id}.{question.field}",
                     }
                 )
-                for question in task_review.questions[:3]
+                for question in task_review.questions
+                if prefix + question.field not in state.get("deferred_fields", [])
+                and not any(k.startswith(prefix + question.field + ".round") for k in state.get("answer_sources", {}))
             ]
             tagged_review = task_review.model_copy(
                 update={
@@ -273,7 +286,9 @@ def review_rpa_completeness(
                 if warning not in warnings:
                     warnings.append(warning)
 
-        questions, deferred_count = _limit_batch_questions(task_reviews)
+        shortlist = [r.model_copy(update={"questions": r.questions[:3]}) for r in task_reviews]
+        questions, deferred_count = _limit_batch_questions(shortlist)
+        deferred_count += sum(max(0, len(r.questions) - 3) for r in task_reviews)
         contradictions = [
             item for review in task_reviews for item in review.contradictions
         ]
@@ -300,6 +315,11 @@ def review_rpa_completeness(
                 else f"{len(report.reports)}개 과제의 핵심 정보 검토를 완료했습니다."
             ),
         )
+        deferred = set(state.get("deferred_fields", []))
+        blocked = any(f"{tid}.{q.field}" in deferred and q.priority == QuestionPriority.BLOCKING
+                      for tid, item in reviewed.items() for q in item.questions)
+        if blocked and "보류한 필수 질문은 현업 확인이 필요합니다." not in warnings:
+            warnings.append("보류한 필수 질문은 현업 확인이 필요합니다.")
         if deferred_count:
             deferred_warning = (
                 f"추가 확인 질문 {deferred_count}개는 한 번에 최대 "
@@ -308,6 +328,8 @@ def review_rpa_completeness(
             if deferred_warning not in warnings:
                 warnings.append(deferred_warning)
         return {
+            "task_reviews": reviewed,
+            "notion_publish_blocked": blocked,
             "rpa_review": review,
             "warnings": warnings,
             "current_step": "rpa_reviewed",
@@ -324,7 +346,10 @@ def review_rpa_completeness(
                 state["transcript"],
                 report,
                 state.get("clarification_round", 0),
-            ),
+            ) + "\n이 과제의 기존 근거: " + str([c.model_dump() for c in state.get("citations", [])])
+            + "\n기존 보충 답변: " + str(state.get("answer_sources", {}))
+            + "\n이미 확인된 사실을 묻지 마세요. 질문 reason에는 답에 따라 달라질 설계 결정을 적으세요. "
+              "자료 요청은 material_requests에 목적과 함께 제안하세요. 모순은 conflicts에 질문과 양쪽 원문 인용을 적으세요.",
             RpaReviewDecision,
         )
     except Exception:
@@ -347,7 +372,7 @@ def review_rpa_completeness(
         update={
             "action": action,
             "completeness_score": min(review.completeness_score, rule_score),
-            "questions": questions,
+            "questions": questions[:MAX_QUESTIONS_PER_ROUND],
         }
     )
     return {
@@ -357,10 +382,13 @@ def review_rpa_completeness(
     }
 
 
-def enrich_rpa_report(state: WorkflowState, runner: AgentRunner, model: str) -> dict:
+def enrich_rpa_report(
+    state: WorkflowState, runner: AgentRunner, model: str, *, task_id: str = ""
+) -> dict:
     report = state["report"]
     if isinstance(report, RpaBusinessAnalysisBatch):
         all_answers = state.get("clarification_answers", {})
+        citations = []
         updated_reports: list[RpaBusinessAnalysisReport] = []
         aggregate_review = state.get("rpa_review")
         for segment, task_report in zip(
@@ -392,13 +420,19 @@ def enrich_rpa_report(state: WorkflowState, runner: AgentRunner, model: str) -> 
                 "report": task_report,
                 "transcript": segment.source_text,
                 "clarification_answers": task_answers,
+                "answer_sources": {k: v for k, v in state.get("answer_sources", {}).items() if k.startswith(prefix)},
             }
             if task_review:
                 task_state["rpa_review"] = task_review
-            task_result = enrich_rpa_report(task_state, runner, model)
+            if segment.task_id in state.get("changed_tasks", []) and not task_answers:
+                task_state["changed_tasks"] = [segment.task_id]
+            task_result = enrich_rpa_report(task_state, runner, model, task_id=segment.task_id)
+            citations.extend(task_result.get("citations", [
+                c for c in state.get("citations", []) if c.task_id == segment.task_id
+            ]))
             updated_reports.append(task_result.get("report", task_report))
         updated_batch = report.model_copy(update={"reports": updated_reports})
-        return {"report": updated_batch, "current_step": "rpa_answers_applied"}
+        return {"report": updated_batch, "citations": citations, "current_step": "rpa_answers_applied"}
     if not isinstance(report, RpaBusinessAnalysisReport):
         raise TypeError("추가 답변을 반영할 RPA 업무분석서가 필요합니다.")
 
@@ -407,7 +441,7 @@ def enrich_rpa_report(state: WorkflowState, runner: AgentRunner, model: str) -> 
         for field, answer in state.get("clarification_answers", {}).items()
         if field.strip() and answer.strip()
     }
-    if not answers:
+    if not answers and not state.get("changed_tasks"):
         return {"current_step": "rpa_answers_applied"}
 
     try:
@@ -417,15 +451,19 @@ def enrich_rpa_report(state: WorkflowState, runner: AgentRunner, model: str) -> 
                 state["transcript"],
                 report,
                 state.get("rpa_review"),
-                answers,
-            ),
-            RpaBusinessAnalysisReport,
+                state.get("answer_sources") or answers,
+            ) + f"\n과제 ID: {task_id}\n현재 배정된 원문 구간과 답변으로 보고서 전체를 갱신하세요.",
+            CitedReport[RpaBusinessAnalysisReport],
         )
     except Exception as exc:
         raise ReportGenerationError(
             "추가 답변을 RPA 업무분석서에 반영하지 못했습니다. 다시 시도해 주세요."
         ) from exc
-    return {"report": updated, "current_step": "rpa_answers_applied"}
+    return {
+        "report": updated.report,
+        "citations": [c for c in updated.citations if c.task_id == task_id],
+        "current_step": "rpa_answers_applied",
+    }
 
 
 def prepare_rpa_revision(state: WorkflowState) -> dict:
@@ -451,7 +489,7 @@ def accept_rpa_review_warnings(
     reason: Literal["clarification_limit", "revision_limit"],
 ) -> dict:
     review = state["rpa_review"]
-    has_blocking = any(
+    has_blocking = state.get("notion_publish_blocked", False) or any(
         item.priority == QuestionPriority.BLOCKING for item in review.questions
     ) or bool(review.contradictions)
     reason_message = (

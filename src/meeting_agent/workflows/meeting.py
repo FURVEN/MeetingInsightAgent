@@ -7,7 +7,7 @@ from typing import Any
 
 from meeting_agent.agents.runtime import AgentRunner
 from meeting_agent.config import Settings
-from meeting_agent.errors import PublishError
+from meeting_agent.errors import PublishError, ReportGenerationError
 from meeting_agent.integrations.notion import publish_report
 from meeting_agent.tools.transcription import transcribe_audio
 from meeting_agent.workflows.classification import classify_meeting
@@ -171,16 +171,29 @@ class MeetingWorkflow:
             },
         )
 
+    def _revise_or_keep_draft(self, state: WorkflowState) -> bool:
+        try:
+            changes = revise_report(state, self.agent_runner, self.chat_model)
+        except ReportGenerationError:
+            if state.get("report_template") != ReportTemplate.RPA_BUSINESS_ANALYSIS:
+                raise
+            state["warnings"] = [*state.get("warnings", []), "자동 수정 호출을 완료하지 못해 기존 과제별 초안을 표시합니다."]
+            self._finish_validation_warning(state)
+            return False
+        self._apply(state, changes)
+        return True
+
     def _analyze_report(self, state: WorkflowState) -> WorkflowState:
         while True:
             self._apply(state, validate_report(state))
             if state.get("validation_errors"):
-                if state.get("retry_count", 0) < self.settings.max_report_retries:
-                    self._apply(
-                        state,
-                        revise_report(state, self.agent_runner, self.chat_model),
-                    )
-                    continue
+                limit = self.settings.max_report_retries
+                if state.get("evidence_errors"):
+                    limit = min(limit, 1)
+                if state.get("retry_count", 0) < limit:
+                    if self._revise_or_keep_draft(state):
+                        continue
+                    return state
                 self._finish_validation_warning(state)
                 return state
 
@@ -214,11 +227,9 @@ class MeetingWorkflow:
                 return state
             if state.get("retry_count", 0) < self.settings.max_report_retries:
                 self._apply(state, prepare_rpa_revision(state))
-                self._apply(
-                    state,
-                    revise_report(state, self.agent_runner, self.chat_model),
-                )
-                continue
+                if self._revise_or_keep_draft(state):
+                    continue
+                return state
             self._apply(
                 state,
                 accept_rpa_review_warnings(state, reason="revision_limit"),
@@ -263,6 +274,12 @@ class MeetingWorkflow:
                     self.settings.max_rpa_tasks,
                 ),
             )
+            if not state["rpa_task_batch"].tasks:
+                self._apply(state, {
+                    "warnings": [*state.get("warnings", []), "원문에서 분리할 과제를 확인하지 못했습니다."],
+                    "status": PipelineStatus.COMPLETED_WITH_WARNING,
+                })
+                return state
         self._apply(
             state,
             generate_report(state, self.agent_runner, self.chat_model),

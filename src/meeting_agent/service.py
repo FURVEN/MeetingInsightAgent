@@ -82,7 +82,13 @@ def _result_from_state(request_id: str, state: WorkflowState) -> PipelineResult:
         input_mode=state.get("input_mode", InputMode.AUDIO),
         classification=state.get("classification"),
         transcript=state.get("transcript"),
+        task_name_hints=state.get("task_name_hints", []),
+        task_reviews=state.get("task_reviews", {}),
+        deferred_fields=state.get("deferred_fields", []),
         report=state.get("report"),
+        evidence=state.get("evidence", []),
+        citations=state.get("citations", []),
+        answer_sources=state.get("answer_sources", {}),
         rpa_task_batch=state.get("rpa_task_batch"),
         report_markdown=state.get("report_markdown"),
         notion_page_url=state.get("notion_page_url"),
@@ -97,6 +103,10 @@ def _result_from_state(request_id: str, state: WorkflowState) -> PipelineResult:
     )
 
 
+def normalize_task_names(names: list[str] | None) -> list[str]:
+    return list(dict.fromkeys(name.strip() for name in names or [] if name.strip()))
+
+
 def run_meeting_agent(
     audio_path: str,
     original_filename: str,
@@ -106,6 +116,7 @@ def run_meeting_agent(
     api_key: str | None = None,
     chat_model: str | None = None,
     transcribe_model: str | None = None,
+    task_name_hints: list[str] | None = None,
     report_template: ReportTemplate | str = ReportTemplate.MEETING,
     settings: Settings | None = None,
     openai_client: object | None = None,
@@ -123,6 +134,9 @@ def run_meeting_agent(
             selected_report_template = ReportTemplate(report_template)
         except ValueError as exc:
             raise ConfigurationError("지원하지 않는 결과 양식입니다.") from exc
+        hints = normalize_task_names(task_name_hints) if selected_report_template == ReportTemplate.RPA_BUSINESS_ANALYSIS else []
+        if len(hints) > app_settings.max_rpa_tasks:
+            raise ConfigurationError(f"과제명은 최대 {app_settings.max_rpa_tasks}개까지 입력할 수 있습니다.")
         selected_chat_model = app_settings.resolve_chat_model(chat_model)
         selected_transcribe_model = app_settings.resolve_transcribe_model(
             transcribe_model
@@ -149,6 +163,7 @@ def run_meeting_agent(
             "input_mode": InputMode.AUDIO,
             "publish_to_notion": publish_to_notion,
             "report_template": selected_report_template,
+            "task_name_hints": hints,
             "retry_count": 0,
             "clarification_round": 0,
             "notion_publish_blocked": False,
@@ -187,6 +202,7 @@ def run_transcript_agent(
     progress_callback: Callable[[str], None] | None = None,
     api_key: str | None = None,
     chat_model: str | None = None,
+    task_name_hints: list[str] | None = None,
     report_template: ReportTemplate | str = ReportTemplate.MEETING,
     settings: Settings | None = None,
     agent_runner: AgentRunner | None = None,
@@ -202,6 +218,9 @@ def run_transcript_agent(
             selected_report_template = ReportTemplate(report_template)
         except ValueError as exc:
             raise ConfigurationError("지원하지 않는 결과 양식입니다.") from exc
+        hints = normalize_task_names(task_name_hints) if selected_report_template == ReportTemplate.RPA_BUSINESS_ANALYSIS else []
+        if len(hints) > app_settings.max_rpa_tasks:
+            raise ConfigurationError(f"과제명은 최대 {app_settings.max_rpa_tasks}개까지 입력할 수 있습니다.")
         selected_chat_model = app_settings.resolve_chat_model(chat_model)
         agent_runner = _resolve_agent_runner(
             app_settings,
@@ -223,6 +242,7 @@ def run_transcript_agent(
             "transcript": transcript.strip(),
             "publish_to_notion": publish_to_notion,
             "report_template": selected_report_template,
+            "task_name_hints": hints,
             "retry_count": 0,
             "clarification_round": 0,
             "notion_publish_blocked": False,
@@ -263,6 +283,8 @@ def continue_rpa_analysis(
     answers: dict[str, str],
     *,
     proceed_with_unknowns: bool = False,
+    assignments: dict[str, str] | None = None,
+    deferred_fields: list[str] | None = None,
     progress_callback: Callable[[str], None] | None = None,
     api_key: str | None = None,
     chat_model: str | None = None,
@@ -275,7 +297,7 @@ def continue_rpa_analysis(
     request_id = previous_result.request_id
     app_settings = settings or Settings()
     try:
-        if previous_result.status != PipelineStatus.NEEDS_INPUT:
+        if previous_result.status != PipelineStatus.NEEDS_INPUT and not assignments:
             raise ConfigurationError(
                 "추가 답변을 기다리는 RPA 분석만 이어서 실행할 수 있습니다."
             )
@@ -298,7 +320,27 @@ def continue_rpa_analysis(
             agent_runner,
         )
 
-        next_round = previous_result.clarification_round + 1
+        batch = previous_result.rpa_task_batch
+        report = previous_result.report
+        changed = {k.partition(".")[0] for k, v in answers.items() if v.strip()}
+        if assignments:
+            if not batch or not isinstance(report, RpaBusinessAnalysisBatch):
+                raise ConfigurationError("분류할 과제 목록이 없습니다.")
+            ids = {s.task_id for s in batch.tasks}
+            if any(q not in batch.ambiguous_excerpts or target not in ids for q, target in assignments.items()):
+                raise ConfigurationError("원문 구간과 대상 과제를 다시 확인해 주세요.")
+            segments = []
+            for segment in batch.tasks:
+                added = [q for q, target in assignments.items() if target == segment.task_id]
+                if added:
+                    excerpts = list(dict.fromkeys([*(segment.source_excerpts or [segment.source_text]), *added]))
+                    excerpts.sort(key=lambda q: previous_result.transcript.find(q))
+                    segment = segment.model_copy(update={"source_excerpts": excerpts, "source_text": "\n".join(excerpts)})
+                    changed.add(segment.task_id)
+                segments.append(segment)
+            batch = batch.model_copy(update={"tasks": segments, "ambiguous_excerpts": [q for q in batch.ambiguous_excerpts if q not in assignments]})
+            report = report.model_copy(update={"task_segments": segments})
+        next_round = previous_result.clarification_round + (1 if answers or proceed_with_unknowns else 0)
         if proceed_with_unknowns:
             next_round = app_settings.max_clarification_rounds
 
@@ -314,14 +356,23 @@ def continue_rpa_analysis(
         continuation_state: WorkflowState = {
             "request_id": request_id,
             "input_mode": previous_result.input_mode,
-            "publish_to_notion": previous_result.publish_to_notion_requested,
+            "publish_to_notion": previous_result.publish_to_notion_requested and not previous_result.notion_page_url,
             "report_template": ReportTemplate.RPA_BUSINESS_ANALYSIS,
             "transcript": previous_result.transcript,
             "classification": previous_result.classification,
-            "report": previous_result.report,
+            "report": report,
+            "task_reviews": {k: v for k, v in previous_result.task_reviews.items() if k not in changed},
+            "task_name_hints": previous_result.task_name_hints,
+            "changed_tasks": sorted(changed),
+            "deferred_fields": list(dict.fromkeys([*previous_result.deferred_fields, *(deferred_fields or [])])),
             "rpa_review": previous_result.rpa_review,
-            "rpa_task_batch": previous_result.rpa_task_batch,
+            "rpa_task_batch": batch,
             "clarification_answers": answers,
+            "citations": previous_result.citations,
+            "answer_sources": {
+                **previous_result.answer_sources,
+                **{f"{key}.round{next_round}": value for key, value in answers.items() if value.strip()},
+            },
             "clarification_round": next_round,
             "resume_rpa_review": True,
             "notion_publish_blocked": False,

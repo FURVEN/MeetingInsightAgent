@@ -26,7 +26,7 @@ def test_malformed_classification_falls_back_after_one_retry() -> None:
 
 
 def test_latest_gpt_model_is_the_default() -> None:
-    assert Settings(_env_file=None).openai_chat_model == "gpt-5.6-sol"
+    assert Settings(_env_file=None).openai_chat_model == "gpt-6.1-sol"
 
 
 def test_gpt_56_requests_preserve_non_reasoning_baseline() -> None:

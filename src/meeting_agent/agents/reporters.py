@@ -12,6 +12,7 @@ from meeting_agent.prompts import (
     RPA_TASK_SEGMENTATION_SYSTEM_PROMPT,
 )
 from meeting_agent.schemas import (
+    CitedReport,
     MeetingReport,
     RpaBusinessAnalysisBatch,
     RpaBusinessAnalysisReport,
@@ -21,6 +22,18 @@ from meeting_agent.schemas import (
 
 
 def _agent(name: str, instructions: str, model: str, output_type: type) -> Agent[None]:
+    if output_type in (MeetingReport, RpaBusinessAnalysisReport, RpaBusinessAnalysisBatch):
+        output_type = CitedReport[output_type]
+        instructions += """
+보고서와 citations 목록을 함께 반환한다. 확정되지 않은 제안을 결정으로 쓰지 않는다.
+담당자와 기한은 각각 명시된 경우만 기록하고 나머지는 미정으로 둔다. 상대 기한을 보존한다.
+각 citation에 task_id(일반 회의록은 빈 문자열, RPA는 제공된 과제 ID),
+field, claim(최종 필드값 그대로), source, quote(해당 주장을 뒷받침하는 짧은 원문 그대로)를 쓴다.
+field는 decisions.1, action_items.1.task, action_items.1.owner, action_items.1.due_date,
+process_steps.1.action, business_rules.1, exceptions.1 형식이다.
+번호는 1부터 시작하며 process_steps만 단계의 order 값을 쓴다. 모든 해당 항목을 인용하되 미정은 생략한다.
+source는 transcript 또는 제공된 보충 답변의 고유 키다. 다른 과제나 다른 답변을 인용하지 않는다.
+수정 시에도 최종 보고서에 맞는 전체 citations를 다시 반환한다."""
     return Agent(
         name=name,
         instructions=instructions,

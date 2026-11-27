@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from enum import Enum
-from typing import Literal, TypeAlias, TypedDict
+from typing import Generic, TypeVar, Literal, TypeAlias, TypedDict
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -206,6 +206,8 @@ class RpaTaskSegment(BaseModel):
     order: int = Field(ge=1)
     task_name: str = Field(min_length=1)
     source_text: str = Field(min_length=1)
+    matched_hint: str | None = None
+    source_excerpts: list[str] = Field(default_factory=list)
     segmentation_reason: str = Field(min_length=1)
 
     @field_validator("task_id", "task_name", "source_text", "segmentation_reason")
@@ -224,7 +226,8 @@ class RpaTaskBatch(BaseModel):
 
     title: str = Field(min_length=1)
     shared_context: list[str] = Field(default_factory=list)
-    tasks: list[RpaTaskSegment] = Field(min_length=1)
+    ambiguous_excerpts: list[str] = Field(default_factory=list)
+    tasks: list[RpaTaskSegment]
 
     @field_validator("title")
     @classmethod
@@ -297,11 +300,23 @@ class ClarificationQuestion(BaseModel):
         return str(value).strip()
 
 
+class MaterialRequest(BaseModel):
+    description: str
+    reason: str
+
+
+class SourceConflict(BaseModel):
+    question: str
+    quotes: list[str] = Field(min_length=2)
+
+
 class RpaReviewDecision(BaseModel):
     """Structured output from the RPA completeness reviewer."""
 
     model_config = ConfigDict(extra="forbid")
 
+    material_requests: list[MaterialRequest] = Field(default_factory=list)
+    conflicts: list[SourceConflict] = Field(default_factory=list)
     action: RpaReviewAction
     completeness_score: int = Field(ge=0, le=100)
     questions: list[ClarificationQuestion] = Field(default_factory=list)
@@ -338,6 +353,31 @@ class AgentCallMetric(BaseModel):
     total_tokens: int = Field(default=0, ge=0)
 
 
+class Citation(BaseModel):
+    """One field of a final report and its verbatim source excerpt."""
+
+    task_id: str
+    field: str
+    claim: str
+    source: str
+    quote: str
+
+
+ReportT = TypeVar("ReportT", bound=BaseModel)
+
+
+class CitedReport(BaseModel, Generic[ReportT]):
+    report: ReportT
+    citations: list[Citation]
+
+
+class EvidenceItem(BaseModel):
+    group: str
+    label: str
+    claim: str
+    citation: Citation | None = None
+
+
 class WorkflowState(TypedDict, total=False):
     request_id: str
     audio_path: str
@@ -349,7 +389,15 @@ class WorkflowState(TypedDict, total=False):
     transcript_valid: bool
     transcript_warnings: list[str]
     classification: MeetingClassification
+    task_name_hints: list[str]
+    task_reviews: dict[str, RpaReviewDecision]
+    deferred_fields: list[str]
+    changed_tasks: list[str]
     report: GeneratedReport
+    citations: list[Citation]
+    evidence: list[EvidenceItem]
+    evidence_errors: list[str]
+    answer_sources: dict[str, str]
     rpa_task_batch: RpaTaskBatch
     report_markdown: str
     validation_errors: list[str]
@@ -375,7 +423,13 @@ class PipelineResult(BaseModel):
     input_mode: InputMode = InputMode.AUDIO
     classification: MeetingClassification | None = None
     transcript: str | None = None
+    task_name_hints: list[str] = Field(default_factory=list)
+    task_reviews: dict[str, RpaReviewDecision] = Field(default_factory=dict)
+    deferred_fields: list[str] = Field(default_factory=list)
     report: GeneratedReport | None = None
+    citations: list[Citation] = Field(default_factory=list)
+    evidence: list[EvidenceItem] = Field(default_factory=list)
+    answer_sources: dict[str, str] = Field(default_factory=dict)
     rpa_task_batch: RpaTaskBatch | None = None
     report_markdown: str | None = None
     notion_page_url: str | None = None

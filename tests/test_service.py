@@ -56,12 +56,8 @@ def test_service_preserves_selected_rpa_template(
 ) -> None:
     audio = tmp_path / "meeting.wav"
     audio.write_bytes(b"fake-audio")
-    transcript = (
-        "담당자가 매일 ERP에서 거래내역을 내려받고 은행 자료와 비교합니다. "
-        "정상 건은 자동화하고 부분 입금 건은 사람이 확인해야 합니다."
-    )
     client = FakeOpenAI(
-        transcript,
+        rpa_task_batch.tasks[0].source_text,
         [classification, rpa_task_batch, rpa_report, approved_rpa_review],
     )
     result = run_meeting_agent(
@@ -123,17 +119,13 @@ def test_existing_transcript_supports_rpa_batch_without_stt(
     rpa_report: RpaBusinessAnalysisReport,
     approved_rpa_review: RpaReviewDecision,
 ) -> None:
-    transcript = (
-        "첫 번째 과제는 ERP 거래내역을 내려받아 은행 자료와 비교하는 업무입니다. "
-        "정상 건은 자동 처리하고 부분 입금은 사람이 확인합니다."
-    )
     client = FakeOpenAI(
         "audio-must-not-be-used",
         [classification, rpa_task_batch, rpa_report, approved_rpa_review],
     )
 
     result = run_transcript_agent(
-        transcript,
+        rpa_task_batch.tasks[0].source_text,
         report_template=ReportTemplate.RPA_BUSINESS_ANALYSIS,
         settings=Settings(),
         agent_runner=client,

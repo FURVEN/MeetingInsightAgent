@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from meeting_agent.workflows.evidence import check_evidence
 from meeting_agent.schemas import (
     ActionItem,
     WorkflowState,
@@ -161,8 +162,11 @@ def validate_report(state: WorkflowState) -> dict:
     else:
         normalized_report, errors = _validate_meeting_report(state, report)
 
+    evidence, evidence_errors = check_evidence(state, normalized_report)
     return {
+        "evidence": evidence,
+        "evidence_errors": evidence_errors,
         "report": normalized_report,
-        "validation_errors": errors,
+        "validation_errors": errors + evidence_errors,
         "current_step": "report_validated",
     }

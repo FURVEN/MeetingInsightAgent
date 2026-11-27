@@ -1,5 +1,10 @@
 from __future__ import annotations
 
+import re
+
+from meeting_agent.schemas import CitedReport, Citation
+from meeting_agent.workflows.evidence import target_fields
+
 from types import SimpleNamespace
 
 import pytest
@@ -58,6 +63,15 @@ class FakeOpenAI:
             output_type=output_type,
         )
         value = response.output_parsed
+        if issubclass(output_type, CitedReport) and isinstance(value, (MeetingReport, RpaBusinessAnalysisReport)):
+            source = re.search(r"<(?:task_)?transcript>\s*(.*?)\s*</(?:task_)?transcript>", prompt, re.S)[1]
+            task = re.search(r"과제 ID: (T\d+)", prompt)
+            citations = [
+                Citation(task_id=task[1] if task else "", field=field, claim=claim,
+                         source="transcript", quote=source.split(".")[0])
+                for field, _, claim in target_fields(value)
+            ]
+            return output_type(report=value, citations=citations)
         if isinstance(value, output_type):
             return value
         return output_type.model_validate(value)
