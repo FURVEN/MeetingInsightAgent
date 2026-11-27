@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "meeting-insight-agent"
-version = "0.1.0"
+version = "0.2.0"
 description = "회의 음성과 전사문을 구조화된 분석 문서로 변환하는 OpenAI Agents SDK 기반 PoC"
 readme = "README.md"
 requires-python = ">=3.11"

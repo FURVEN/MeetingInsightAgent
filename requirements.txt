@@ -1,1 +1,3 @@
 -e .
+# Keep this deployment pin in sync with pyproject.toml when updating the app schema.
+meeting-insight-agent==0.2.0
