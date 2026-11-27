@@ -116,6 +116,7 @@ OPENAI_TRANSCRIBE_MODEL=gpt-transcribe
 
 분석 모델 기본값은 `gpt-6.1-sol`이다. 화면의 모델 설정에서 `gpt-6-sol`도 선택할 수 있다.
 `OPENAI_CHAT_MODEL`을 두 모델 중 하나로 설정하면 화면에서 해당 모델이 먼저 선택된다.
+응답 속도를 위해 reasoning effort는 모델이 지원하는 최저값으로 고정한다. `gpt-6.1-sol`은 `low`, `gpt-6-sol`은 `none`이다.
 
 Notion은 사용자가 화면의 `Notion 연결` 영역에 다음 값을 직접 입력한다.
 

@@ -8,6 +8,7 @@ from typing import Protocol, TypeVar, cast
 from agents import Agent, ModelSettings, RunConfig, Runner
 from agents.models.openai_provider import OpenAIProvider
 from openai.types.shared.reasoning import Reasoning
+from openai.types.shared.reasoning_effort import ReasoningEffort
 from pydantic import BaseModel
 
 from meeting_agent.schemas import AgentCallMetric
@@ -16,13 +17,33 @@ from meeting_agent.schemas import AgentCallMetric
 StructuredOutput = TypeVar("StructuredOutput", bound=BaseModel)
 
 
-def model_settings_for(model: str) -> ModelSettings:
-    """Keep GPT-5.6 on the fast non-reasoning PoC baseline."""
+# Lowest reasoning effort each model accepts, keeping the PoC on its fast baseline.
+# Checked against the Responses API on 2026-11-27: gpt-6.1-sol rejects "none" and
+# "minimal" with HTTP 400 (supported: low/medium/high/xhigh/max), while gpt-6-sol and
+# gpt-5.6-sol accept "none". Without an explicit effort both 6.x models default to
+# "medium". Keys match the exact ID or a "-" suffixed variant (e.g. dated snapshots).
+FAST_REASONING_EFFORTS: dict[str, ReasoningEffort] = {
+    "gpt-6.1-sol": "low",
+    "gpt-6-sol": "none",
+    "gpt-5.6": "none",
+}
 
-    reasoning = (
-        Reasoning(effort="none") if model.lower().startswith("gpt-5.6") else None
-    )
-    return ModelSettings(reasoning=reasoning)
+
+def fast_reasoning_effort(model: str) -> ReasoningEffort:
+    """Return the configured fast effort, or None to leave the API default."""
+
+    name = model.strip().lower()
+    for prefix, effort in FAST_REASONING_EFFORTS.items():
+        if name == prefix or name.startswith(prefix + "-"):
+            return effort
+    return None
+
+
+def model_settings_for(model: str) -> ModelSettings:
+    """Pin known models to their fastest supported effort; never send an unverified one."""
+
+    effort = fast_reasoning_effort(model)
+    return ModelSettings(reasoning=Reasoning(effort=effort) if effort else None)
 
 
 class AgentRunner(Protocol):

@@ -59,6 +59,7 @@ class FakeOpenAI:
         response = self.responses.parse(
             agent_name=agent.name,
             model=agent.model,
+            reasoning_effort=getattr(agent.model_settings.reasoning, "effort", None),
             prompt=prompt,
             output_type=output_type,
         )

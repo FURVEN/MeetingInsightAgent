@@ -2,10 +2,15 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
+import pytest
 from agents import Agent
 
-from meeting_agent.agents.runtime import OpenAIAgentRunner, model_settings_for
-from meeting_agent.config import Settings
+from meeting_agent.agents.runtime import (
+    OpenAIAgentRunner,
+    fast_reasoning_effort,
+    model_settings_for,
+)
+from meeting_agent.config import CHAT_MODELS, Settings
 from meeting_agent.prompts import CLASSIFICATION_MAX_CHARS, classification_input
 from meeting_agent.workflows.classification import classify_meeting
 from meeting_agent.schemas import MeetingClassification, MeetingType
@@ -29,12 +34,32 @@ def test_latest_gpt_model_is_the_default() -> None:
     assert Settings(_env_file=None).openai_chat_model == "gpt-6.1-sol"
 
 
-def test_gpt_56_requests_preserve_non_reasoning_baseline() -> None:
-    assert model_settings_for("gpt-5.6-sol").reasoning.effort == "none"
-    assert model_settings_for("gpt-5.4-nano").reasoning is None
+@pytest.mark.parametrize(
+    ("model", "effort"),
+    [
+        ("gpt-6.1-sol", "low"),  # rejects "none"/"minimal" with HTTP 400
+        ("gpt-6-sol", "none"),
+        (" GPT-6-SOL ", "none"),
+        ("gpt-5.6-sol", "none"),
+    ],
+)
+def test_known_models_use_fastest_supported_reasoning_effort(model, effort) -> None:
+    assert model_settings_for(model).reasoning.effort == effort
 
 
-def test_classification_sends_reasoning_setting_for_gpt_56() -> None:
+@pytest.mark.parametrize("model", ["gpt-5.4-nano", "gpt-6.2-sol", "gpt-6", "test-model"])
+def test_unverified_models_leave_reasoning_to_api_default(model) -> None:
+    assert model_settings_for(model).reasoning is None
+
+
+def test_every_selectable_chat_model_has_explicit_reasoning_effort() -> None:
+    # Adding a model to the UI list must come with a verified effort entry.
+    for model in CHAT_MODELS:
+        assert fast_reasoning_effort(model) is not None, model
+
+
+@pytest.mark.parametrize(("model", "effort"), [("gpt-6.1-sol", "low"), ("gpt-6-sol", "none")])
+def test_classification_sends_model_reasoning_effort(model, effort) -> None:
     parsed = MeetingClassification(
         meeting_type=MeetingType.PROJECT,
         confidence=0.9,
@@ -45,10 +70,18 @@ def test_classification_sends_reasoning_setting_for_gpt_56() -> None:
     classify_meeting(
         {"transcript": "프로젝트 과제를 설명하는 충분히 긴 전사문입니다."},
         client,
-        "gpt-5.6-sol",
+        model,
     )
 
     assert client.responses.calls[0]["agent_name"] == "Meeting Classifier"
+    assert client.responses.calls[0]["reasoning_effort"] == effort
+
+
+def test_report_agents_send_model_reasoning_effort() -> None:
+    from meeting_agent.agents.reporters import create_meeting_writer_agent, create_rpa_analyst_agent
+
+    for factory in (create_meeting_writer_agent, create_rpa_analyst_agent):
+        assert factory("gpt-6.1-sol").model_settings.reasoning.effort == "low"
 
 
 def test_long_transcript_classification_uses_bounded_head_and_tail_sample() -> None:
