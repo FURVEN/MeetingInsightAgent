@@ -30,6 +30,57 @@ def test_malformed_classification_falls_back_after_one_retry() -> None:
     assert result["warnings"]
 
 
+def test_sdk_malformed_classification_retries_then_falls_back() -> None:
+    from agents.exceptions import ModelBehaviorError
+
+    parsed = MeetingClassification(
+        meeting_type=MeetingType.PROJECT, confidence=0.9, reason="프로젝트 회의입니다."
+    )
+    state = {"transcript": "분류 가능한 충분히 긴 회의 전사문입니다.", "warnings": []}
+
+    recovered = FakeOpenAI("unused", [ModelBehaviorError("Invalid JSON"), parsed])
+    assert classify_meeting(state, recovered, "test-model")["classification"] == parsed
+    assert len(recovered.responses.calls) == 2
+
+    exhausted = FakeOpenAI("unused", [ModelBehaviorError("Invalid JSON")] * 2)
+    result = classify_meeting(state, exhausted, "test-model")
+    assert result["classification"].meeting_type == MeetingType.OTHER
+    assert result["warnings"]
+
+
+@pytest.mark.parametrize(
+    ("status", "body", "expected"),
+    [
+        (401, {}, "API 키 인증.*HTTP 401"),
+        (404, {}, "gpt-6.1-sol을 사용할 수 없습니다.*HTTP 404"),
+        (429, {"code": "insufficient_quota"}, "할당량"),
+    ],
+)
+def test_classification_api_failure_names_cause_without_echoing_response(status, body, expected) -> None:
+    import httpx
+    from openai import APIStatusError
+
+    from meeting_agent.errors import ClassificationError
+
+    response = httpx.Response(status, request=httpx.Request("POST", "https://api.openai.com"))
+    client = FakeOpenAI("unused", [APIStatusError("private detail", response=response, body=body)])
+    state = {"transcript": "분류 가능한 충분히 긴 회의 전사문입니다.", "request_id": "req-42"}
+
+    with pytest.raises(ClassificationError, match=f"{expected}.*req-42") as caught:
+        classify_meeting(state, client, "gpt-6.1-sol")
+    assert "private detail" not in str(caught.value)
+    assert len(client.responses.calls) == 1
+
+
+@pytest.mark.parametrize(("env_key", "disabled"), [(None, True), ("  ", True), ("sk-env", False)])
+def test_tracing_runs_only_when_sdk_can_export(monkeypatch, env_key, disabled) -> None:
+    if env_key is None:
+        monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    else:
+        monkeypatch.setenv("OPENAI_API_KEY", env_key)
+    assert OpenAIAgentRunner("ui-key")._run_config.tracing_disabled is disabled
+
+
 def test_latest_gpt_model_is_the_default() -> None:
     assert Settings(_env_file=None).openai_chat_model == "gpt-6.1-sol"
 

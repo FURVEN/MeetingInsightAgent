@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from time import perf_counter
 from typing import Protocol, TypeVar, cast
 
@@ -72,6 +73,11 @@ class OpenAIAgentRunner:
             model_provider=OpenAIProvider(api_key=api_key),
             model_settings=ModelSettings(timeout=timeout_seconds),
             workflow_name=workflow_name,
+            # The SDK exports traces only with the OPENAI_API_KEY environment variable, not
+            # the key passed here. Without it every call logs "skipping trace export", so
+            # skip tracing up front. Never set a global export key from a UI key: on a
+            # shared deployment it would send one user's traces under another user's key.
+            tracing_disabled=not os.environ.get("OPENAI_API_KEY", "").strip(),
             trace_include_sensitive_data=False,
         )
 

@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 
 from agents.exceptions import ModelBehaviorError
-from openai import APIConnectionError, APIStatusError, APITimeoutError
+from openai import APIStatusError
 from pydantic import ValidationError
 
 
@@ -16,7 +16,7 @@ from meeting_agent.agents import (
     create_rpa_segmenter_agent,
 )
 from meeting_agent.agents.runtime import AgentRunner
-from meeting_agent.errors import ReportGenerationError
+from meeting_agent.errors import ReportGenerationError, openai_failure_reason
 from meeting_agent.prompts import (
     report_input,
     rpa_task_analysis_input,
@@ -167,25 +167,10 @@ def generate_report(state: WorkflowState, runner: AgentRunner, model: str) -> di
             "report_generation_failed request_id=%s model=%s exception=%s status=%s",
             state.get("request_id"), model, type(exc).__name__, status,
         )
-        if isinstance(exc, APITimeoutError):
-            reason = "모델 응답 시간이 초과되었습니다. 잠시 후 다시 시도하세요."
-        elif isinstance(exc, APIConnectionError):
-            reason = "OpenAI에 연결하지 못했습니다. 연결 상태를 확인한 뒤 다시 시도하세요."
-        elif isinstance(exc, APIStatusError) and exc.code == "context_length_exceeded":
-            reason = "모델의 입력 한도를 초과했습니다. 인터뷰 자료를 나누어 분석하세요."
-        elif isinstance(exc, APIStatusError) and exc.code == "insufficient_quota":
-            reason = "사용 가능한 API 할당량이 부족합니다. 프로젝트 결제 및 사용 한도를 확인하세요."
-        elif status:
-            reason = {
-                400: "OpenAI가 문서 생성 요청 형식을 거부했습니다. 관리자에게 문의하세요.",
-                401: "OpenAI API 키 인증에 실패했습니다. 입력한 키를 확인하세요.",
-                403: f"{model} 호출 권한이 없습니다. 프로젝트의 모델 접근 권한을 확인하세요.",
-                404: f"{model}을 사용할 수 없습니다. 다른 분석 모델을 선택하세요.",
-                429: "호출 한도에 도달했습니다. 잠시 후 다시 시도하세요.",
-            }.get(status, "OpenAI 요청이 실패했습니다. 잠시 후 다시 시도하세요.") + f" (HTTP {status})"
-        elif isinstance(exc, (ModelBehaviorError, ValidationError)):
+        reason = openai_failure_reason(exc, model)
+        if reason is None and isinstance(exc, (ModelBehaviorError, ValidationError)):
             reason = "두 번의 생성 시도에서 보고서 형식을 검증하지 못했습니다."
-        else:
+        elif reason is None:
             reason = "문서 생성 중 내부 오류가 발생했습니다. 관리자에게 문의하세요."
         raise ReportGenerationError(f"{reason} 요청 ID: {state.get('request_id', '미상')}") from exc
     return {"report": report, "citations": citations, "current_step": "report_generated"}
