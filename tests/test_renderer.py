@@ -71,7 +71,7 @@ def test_rpa_analysis_puts_development_information_first(
     positions = [markdown.index(heading) for heading in headings]
     assert positions == sorted(positions)
     assert "| **11/11** |" in markdown  # every checklist item in the fixture is confirmed
-    assert "| 시스템 접속·인증 | 확인됨 | 시스템 접속·인증 확인 내용 | - |" in markdown
+    assert "- **시스템 접속·인증** · 확인됨\n  - 확인된 내용: 시스템 접속·인증 확인 내용\n" in markdown
     assert "금융정보 접근 권한 확인" in markdown
 
 
@@ -90,7 +90,11 @@ def test_rpa_open_checklist_items_lead_the_task(rpa_report: RpaBusinessAnalysisR
     todo = markdown.split("## 확인 필요 사항", 1)[1].split("## 1.", 1)[0]
     assert "시스템 접속·인증 · 입력 자료 명세 · 업무 담당자" in todo
     assert "| **9/11** |" in markdown
-    assert "| 시스템 접속·인증 | **일부 확인** | 시스템 접속·인증 확인 내용 | MFA를 쓰나요? |" in markdown
+    assert (
+        "- **시스템 접속·인증** · **일부 확인**\n  - 확인된 내용: 시스템 접속·인증 확인 내용\n"
+        "  - 추가 확인: MFA를 쓰나요?"
+    ) in markdown
+    assert "- **입력 자료 명세** · **미확인**\n- **산출물 명세**" in markdown  # no empty detail line
 
 
 def test_rpa_unmentioned_items_are_not_rendered_as_confirmed_absence(

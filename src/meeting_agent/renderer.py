@@ -143,19 +143,19 @@ def rpa_followup_count(report: RpaBusinessAnalysisReport) -> int:
     return len(rpa_unconfirmed_items(report)) + len(_cleaned(report.open_questions))
 
 
-def _checklist_table(report: RpaBusinessAnalysisReport) -> str:
+def _checklist_list(report: RpaBusinessAnalysisReport) -> str:
+    # A nested list rather than a table: long Korean answers squeeze table columns until
+    # the label and status wrap one syllable per line in Streamlit and Notion.
     if not report.dev_checklist:
         return "_개발 착수 체크리스트를 도입하기 전의 분석입니다. 답변을 반영하거나 다시 분석하면 생성됩니다._"
-    rows = ["| 항목 | 상태 | 확인된 내용 | 추가 확인 |", "|---|:---:|---|---|"]
+    lines = []
     for item in report.dev_checklist:
-        cells = (
-            CHECKLIST_BY_KEY[item.key].label,
-            STATUS_MARKS[item.status],
-            item.detail or "-",
-            item.missing or "-",
-        )
-        rows.append("| " + " | ".join(_escape_table_cell(c) for c in cells) + " |")
-    return "\n".join(rows)
+        lines.append(f"- **{CHECKLIST_BY_KEY[item.key].label}** · {STATUS_MARKS[item.status]}")
+        if item.detail:
+            lines.append(f"  - 확인된 내용: {item.detail}")
+        if item.missing:
+            lines.append(f"  - 추가 확인: {item.missing}")
+    return "\n".join(lines)
 
 
 def _process_steps_table(report: RpaBusinessAnalysisReport) -> str:
@@ -212,7 +212,7 @@ def render_rpa_task_section(
             todo.append(_rpa_numbered(questions))
         parts.append("\n\n".join(todo))
 
-    parts.append(f"{sub} 1. 개발 착수 체크리스트\n\n{_checklist_table(report)}")
+    parts.append(f"{sub} 1. 개발 착수 체크리스트\n\n{_checklist_list(report)}")
     parts.append(
         f"{sub} 2. 업무 개요\n\n| 항목 | 내용 |\n|---|---|\n"
         f"| 업무명 | {_escape_table_cell(report.process_name)} |\n"
