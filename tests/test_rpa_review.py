@@ -280,3 +280,54 @@ def test_blocking_gaps_after_limit_are_warning_and_block_notion(
     assert published.notion_page_url == "https://notion.example/page"
     assert len(notion.pages.calls) == 1
     assert any("수동으로 해제" in item for item in published.warnings)
+
+
+def test_open_checklist_items_become_questions_and_material_requests(rpa_report) -> None:
+    from meeting_agent.workflows.rpa_review import checklist_material_requests
+
+    checklist = [
+        item.model_copy(update={"status": "일부 확인", "detail": "ERP 웹 접속", "missing": "ERP 로그인에 OTP를 쓰나요?"})
+        if item.key == "system_access"
+        else item.model_copy(update={"status": "미확인", "detail": ""})
+        if item.key in ("screen_navigation", "test_environment")
+        else item
+        for item in rpa_report.dev_checklist
+    ]
+    report = rpa_report.model_copy(update={"dev_checklist": checklist})
+
+    questions = {q.field: q for q in detect_rpa_gaps(report)}
+    assert set(questions) == {"system_access", "screen_navigation", "test_environment"}
+    assert questions["system_access"].question == "ERP 로그인에 OTP를 쓰나요?"
+    assert questions["system_access"].priority == QuestionPriority.BLOCKING
+    assert "확인된 내용: ERP 웹 접속" in questions["system_access"].reason
+    assert questions["screen_navigation"].priority == QuestionPriority.IMPORTANT
+    assert [m.description for m in checklist_material_requests(report)] == [
+        "업무 수행 화면 녹화 또는 단계별 화면 캡처"
+    ]
+
+
+def test_checklist_replaces_overlapping_field_rules(rpa_report) -> None:
+    # Systems and I/O are empty, but a confirmed checklist already covers what developers need.
+    report = rpa_report.model_copy(update={"systems": [], "input_data": [], "security_considerations": []})
+    assert detect_rpa_gaps(report) == []
+
+
+def test_reviewer_keeps_its_questions_and_adds_checklist_materials(rpa_report) -> None:
+    from meeting_agent.schemas import ClarificationQuestion, MaterialRequest, RpaReviewAction
+
+    checklist = [
+        item.model_copy(update={"status": "미확인", "detail": ""}) if item.key == "input_spec" else item
+        for item in rpa_report.dev_checklist
+    ]
+    report = rpa_report.model_copy(update={"dev_checklist": checklist})
+    reviewer = RpaReviewDecision(
+        action=RpaReviewAction.ASK_USER, completeness_score=70, summary="판단 기준 확인 필요",
+        questions=[ClarificationQuestion(field="tolerance", question="금액 허용 오차가 있나요?",
+                                         reason="대사 판단 기준", priority="blocking")],
+        material_requests=[MaterialRequest(description="비식별 처리한 입력 자료 샘플", reason="중복")],
+    )
+    client = FakeOpenAI(TRANSCRIPT, [reviewer])
+    review = review_rpa_completeness({"report": report, "transcript": TRANSCRIPT}, client, "test")["rpa_review"]
+
+    assert {q.field for q in review.questions} == {"tolerance", "input_spec"}
+    assert [m.description for m in review.material_requests] == ["비식별 처리한 입력 자료 샘플"]

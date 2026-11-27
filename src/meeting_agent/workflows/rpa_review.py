@@ -6,15 +6,18 @@ from typing import Literal
 
 from meeting_agent.agents import create_rpa_enricher_agent, create_rpa_reviewer_agent
 from meeting_agent.agents.runtime import AgentRunner
+from meeting_agent.dev_checklist import CHECKLIST_BY_KEY, OPEN_STATUSES
 from meeting_agent.errors import ReportGenerationError
 from meeting_agent.prompts import (
     rpa_enrichment_input,
     rpa_review_input,
 )
 from meeting_agent.renderer import render_report_markdown
+from meeting_agent.workflows.report_validation import normalize_dev_checklist
 from meeting_agent.schemas import (
     CitedReport,
     ClarificationQuestion,
+    MaterialRequest,
     WorkflowState,
     PipelineStatus,
     QuestionPriority,
@@ -88,53 +91,6 @@ def detect_rpa_gaps(report: RpaBusinessAnalysisReport) -> list[ClarificationQues
                 "금액 불일치 건은 담당자가 확인하고 팀장 승인 후 처리",
             )
         )
-    if not report.systems:
-        gaps.append(
-            _question(
-                "systems",
-                "업무에 사용하는 시스템·웹사이트·프로그램을 알려 주세요.",
-                "접속 방식과 자동화 기술 선택에 필요한 정보입니다.",
-                QuestionPriority.IMPORTANT,
-                "SAP ERP, 사내 포털, Outlook, Excel",
-            )
-        )
-    if not report.input_data or not report.output_data:
-        gaps.append(
-            _question(
-                "input_output_data",
-                "업무의 입력 자료와 최종 산출물은 무엇인가요? 파일 형식도 알려 주세요.",
-                "데이터 형식과 결과 저장 방식을 알아야 인터페이스를 설계할 수 있습니다.",
-                QuestionPriority.IMPORTANT,
-                "입력: ERP 조회 결과 XLSX / 출력: 대사 결과 XLSX와 완료 메일",
-            )
-        )
-    if not report.security_considerations:
-        gaps.append(
-            _question(
-                "access_security",
-                "개인정보·민감정보, 계정 권한, MFA/OTP 등 접속 제약이 있나요?",
-                "보안과 인증 제약은 자동화 가능성과 운영 방식에 직접 영향을 줍니다.",
-                QuestionPriority.IMPORTANT,
-                "개인정보 포함, 전용 RPA 계정 필요, 로그인 시 OTP 사용",
-            )
-        )
-    if all(
-        _is_unknown(value)
-        for value in (
-            report.frequency,
-            report.monthly_volume,
-            report.average_handling_time,
-        )
-    ):
-        gaps.append(
-            _question(
-                "workload",
-                "업무 빈도, 월 처리량, 1회 또는 1건당 소요시간을 알려 주세요.",
-                "자동화 우선순위와 기대효과를 계산하는 데 필요한 정보입니다.",
-                QuestionPriority.IMPORTANT,
-                "매일 1회, 월 2,000건, 건당 2분 또는 회당 90분",
-            )
-        )
     if _is_unknown(report.process_owner):
         gaps.append(
             _question(
@@ -145,7 +101,47 @@ def detect_rpa_gaps(report: RpaBusinessAnalysisReport) -> list[ClarificationQues
                 "재무운영팀 대사 담당자(개인명 대신 역할명 가능)",
             )
         )
+    gaps.extend(_checklist_questions(report))
     return gaps
+
+
+def _checklist_questions(report: RpaBusinessAnalysisReport) -> list[ClarificationQuestion]:
+    """One question per development-checklist item that is not confirmed yet."""
+
+    questions = []
+    for item in normalize_dev_checklist(report.dev_checklist):
+        if item.status not in OPEN_STATUSES:
+            continue
+        spec = CHECKLIST_BY_KEY[item.key]
+        reason = spec.reason
+        if item.status == "일부 확인" and item.detail:
+            reason = f"확인된 내용: {item.detail} · {spec.reason}"
+        questions.append(
+            _question(
+                item.key,
+                item.missing or spec.question,
+                reason,
+                QuestionPriority(spec.priority),
+                spec.example,
+            )
+        )
+    return questions
+
+
+def checklist_material_requests(report: RpaBusinessAnalysisReport) -> list[MaterialRequest]:
+    return [
+        MaterialRequest(description=spec.material[0], reason=spec.material[1])
+        for item in normalize_dev_checklist(report.dev_checklist)
+        if item.status in OPEN_STATUSES
+        and (spec := CHECKLIST_BY_KEY[item.key]).material
+    ]
+
+
+def _merge_materials(*groups: list[MaterialRequest]) -> list[MaterialRequest]:
+    merged: dict[str, MaterialRequest] = {}
+    for request in (r for group in groups for r in group):
+        merged.setdefault(" ".join(request.description.split()), request)
+    return list(merged.values())
 
 
 def _merge_questions(
@@ -215,9 +211,12 @@ def _limit_batch_questions(
     return selected, total - len(selected)
 
 
-def _fallback_review(gaps: list[ClarificationQuestion]) -> RpaReviewDecision:
+def _fallback_review(
+    gaps: list[ClarificationQuestion], materials: list[MaterialRequest] | None = None
+) -> RpaReviewDecision:
     score = _rule_score(gaps)
     return RpaReviewDecision(
+        material_requests=materials or [],
         action=RpaReviewAction.ASK_USER if gaps else RpaReviewAction.APPROVE,
         completeness_score=score,
         questions=gaps[:MAX_QUESTIONS_PER_ROUND],
@@ -247,7 +246,7 @@ def review_rpa_completeness(
                 task_review = cached[segment.task_id]
                 task_result = {}
             elif state.get("resume_rpa_review") and segment.task_id not in state.get("changed_tasks", []):
-                task_review = _fallback_review(detect_rpa_gaps(task_report))
+                task_review = _fallback_review(detect_rpa_gaps(task_report), checklist_material_requests(task_report))
                 task_result = {}
             else:
                 task_result = review_rpa_completeness(
@@ -357,7 +356,7 @@ def review_rpa_completeness(
             RpaReviewDecision,
         )
     except Exception:
-        review = _fallback_review(deterministic)
+        review = _fallback_review(deterministic, checklist_material_requests(report))
         warnings.append(
             "RPA Reviewer Agent의 의미 검토를 완료하지 못해 필수 항목 규칙으로 대신 점검했습니다."
         )
@@ -374,6 +373,7 @@ def review_rpa_completeness(
 
     normalized_review = review.model_copy(
         update={
+            "material_requests": _merge_materials(checklist_material_requests(report), review.material_requests),
             "action": action,
             "completeness_score": min(review.completeness_score, rule_score),
             "questions": questions[:MAX_QUESTIONS_PER_ROUND],

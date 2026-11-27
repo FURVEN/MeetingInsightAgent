@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 
+from meeting_agent.dev_checklist import CHECKLIST_BY_KEY
 from meeting_agent.schemas import PipelineResult, RpaBusinessAnalysisBatch
 
 
@@ -12,6 +13,7 @@ class Followup:
     text: str
     reason: str = ""
     quotes: tuple[str, ...] = ()
+    topic: str = ""
 
 
 def task_followups(result: PipelineResult, task_id: str) -> list[Followup]:
@@ -44,7 +46,8 @@ def task_followups(result: PipelineResult, task_id: str) -> list[Followup]:
             if any(k.startswith(field + ".round") for k in result.answer_sources):
                 continue
             label = "우선 질문" if field in priority and field not in result.deferred_fields else "현업 확인 필요"
-            rows.append(Followup("question:" + q.field, label, q.question, q.reason))
+            topic = CHECKLIST_BY_KEY[q.field].label if q.field in CHECKLIST_BY_KEY else ""
+            rows.append(Followup("question:" + q.field, label, q.question, q.reason, topic=topic))
         for c in review.conflicts:
             sources = [segment.source_text, *(v for k, v in result.answer_sources.items() if k.startswith(task_id + "."))]
             quotes = tuple(dict.fromkeys(q for q in c.quotes if q.strip() and any(q in s for s in sources)))

@@ -190,7 +190,8 @@ def _show_followups(result: PipelineResult, settings: Settings) -> None:
             rows[:] = [r for r in rows if (task_id, r) not in entries]
         reasons = [f"{tid} · {row.reason}" for tid, row in entries if row.reason]
         category = "우선 질문" if any(row.category == "우선 질문" for _, row in entries) else "현업 확인 필요"
-        common.setdefault(ids, []).append(Followup("question:" + text, category, text, " / ".join(reasons)))
+        topic = next((row.topic for _, row in entries if row.topic), "")
+        common.setdefault(ids, []).append(Followup("question:" + text, category, text, " / ".join(reasons), topic=topic))
     for ids, rows in common.items():
         sections.append(("-".join(ids), "공통 질문 · " + ", ".join(ids), rows))
     for section_id, title, rows in sections:
@@ -213,12 +214,13 @@ def _show_followups(result: PipelineResult, settings: Settings) -> None:
                 retained[row.key] = row
             if selected:
                 origin = " · 분석가 편집" if text != row.text else ""
-                lines.append(f"- [{row.category}{origin}] {text}")
+                topic = f" · {row.topic}" if row.topic else ""
+                lines.append(f"- [{row.category}{topic}{origin}] {text}")
 
         for row in actions:
             key = f"{result.request_id}-{section_id}-{row.key}"
             edited = saved.get(key, (True, None))[1]
-            with st.expander(f"{row.category} · {edited or row.text}"):
+            with st.expander(" · ".join(part for part in (row.category, row.topic, edited or row.text) if part)):
                 for quote in row.quotes:
                     st.text(quote)
                 if row.reason:

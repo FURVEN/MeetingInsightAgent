@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from meeting_agent.dev_checklist import CHECKLIST_BY_KEY, DEV_CHECKLIST, DONE_STATUSES, OPEN_STATUSES
 from meeting_agent.schemas import (
     GeneratedReport,
     MeetingReport,
@@ -88,23 +89,7 @@ def _render_meeting_report(report: MeetingReport) -> str:
 # "none exist". Saying so keeps an analyst from reading a gap as a confirmed answer.
 NOT_STATED = "_인터뷰에서 확인되지 않음_"
 UNKNOWN_VALUES = {"", "미정", "모름", "확인 필요", "알 수 없음"}
-RPA_SCALAR_FIELDS = (
-    ("department", "담당 부서"),
-    ("process_owner", "업무 담당자"),
-    ("trigger", "업무 발생 조건"),
-    ("frequency", "수행 주기"),
-    ("monthly_volume", "월 처리량"),
-    ("average_handling_time", "건당 처리시간"),
-)
-RPA_LIST_FIELDS = (
-    ("systems", "사용 시스템"),
-    ("input_data", "입력 데이터"),
-    ("output_data", "출력 데이터"),
-    ("process_steps", "업무 단계"),
-    ("business_rules", "업무 규칙"),
-    ("exceptions", "예외사항"),
-    ("automation_scope", "자동화 대상 범위"),
-)
+STATUS_MARKS = {"확인됨": "확인됨", "해당 없음": "해당 없음", "일부 확인": "**일부 확인**", "미확인": "**미확인**"}
 
 
 def _is_unknown(value: str) -> bool:
@@ -132,16 +117,45 @@ def _inline(values: list[str]) -> str:
     return _escape_table_cell(", ".join(_cleaned(values))) or "미정"
 
 
-def rpa_unconfirmed_items(report: RpaBusinessAnalysisReport) -> list[str]:
-    """Labels of basic fields the interview left unknown or unmentioned."""
+def rpa_readiness(report: RpaBusinessAnalysisReport) -> str:
+    """Checklist items settled before development, e.g. "4/11"; "-" before the checklist existed."""
 
-    missing = [label for field, label in RPA_SCALAR_FIELDS if _is_unknown(getattr(report, field))]
-    missing += [label for field, label in RPA_LIST_FIELDS if not getattr(report, field)]
+    if not report.dev_checklist:
+        return "-"
+    done = sum(item.status in DONE_STATUSES for item in report.dev_checklist)
+    return f"{done}/{len(DEV_CHECKLIST)}"
+
+
+def rpa_unconfirmed_items(report: RpaBusinessAnalysisReport) -> list[str]:
+    """Labels a developer still needs answered before building the bot."""
+
+    missing = [
+        CHECKLIST_BY_KEY[item.key].label
+        for item in report.dev_checklist
+        if item.status in OPEN_STATUSES
+    ]
+    if _is_unknown(report.process_owner):
+        missing.append("업무 담당자")
     return missing
 
 
 def rpa_followup_count(report: RpaBusinessAnalysisReport) -> int:
     return len(rpa_unconfirmed_items(report)) + len(_cleaned(report.open_questions))
+
+
+def _checklist_table(report: RpaBusinessAnalysisReport) -> str:
+    if not report.dev_checklist:
+        return "_개발 착수 체크리스트를 도입하기 전의 분석입니다. 답변을 반영하거나 다시 분석하면 생성됩니다._"
+    rows = ["| 항목 | 상태 | 확인된 내용 | 추가 확인 |", "|---|:---:|---|---|"]
+    for item in report.dev_checklist:
+        cells = (
+            CHECKLIST_BY_KEY[item.key].label,
+            STATUS_MARKS[item.status],
+            item.detail or "-",
+            item.missing or "-",
+        )
+        rows.append("| " + " | ".join(_escape_table_cell(c) for c in cells) + " |")
+    return "\n".join(rows)
 
 
 def _process_steps_table(report: RpaBusinessAnalysisReport) -> str:
@@ -162,21 +176,28 @@ def _labeled(label: str, body: str) -> str:
     return f"**{label}**\n\n{body}"
 
 
+def _labeled_lists(pairs: tuple[tuple[str, list[str]], ...]) -> str:
+    return "\n\n".join(_labeled(label, _rpa_bullets(values)) for label, values in pairs)
+
+
 def render_rpa_task_section(
     report: RpaBusinessAnalysisReport,
     *,
     level: int = 1,
     heading: str | None = None,
 ) -> str:
-    """Render one task. ``heading=None`` uses the report title; ``heading=""`` omits it."""
+    """Render one task. ``heading=None`` uses the report title; ``heading=""`` omits it.
+
+    Development information comes first; adoption-review items close the task as an appendix.
+    """
 
     top, sub = "#" * level, "#" * (level + 1)
     parts = []
     if heading != "":
         parts.append(f"{top} {heading or report.title}")
     parts.append(
-        "| 자동화 가능성 | 수행 주기 | 월 처리량 | 건당 처리시간 |\n|:---:|:---:|:---:|:---:|\n"
-        f"| **{report.automation_feasibility}** | {_escape_table_cell(report.frequency)} | "
+        "| 개발 준비도 | 수행 주기 | 월 처리량 | 건당 처리시간 |\n|:---:|:---:|:---:|:---:|\n"
+        f"| **{rpa_readiness(report)}** | {_escape_table_cell(report.frequency)} | "
         f"{_escape_table_cell(report.monthly_volume)} | {_escape_table_cell(report.average_handling_time)} |"
     )
     parts.append(f"> {report.purpose}")
@@ -186,13 +207,14 @@ def render_rpa_task_section(
     if unconfirmed or questions:
         todo = [f"{sub} 확인 필요 사항"]
         if unconfirmed:
-            todo.append("**미확인 항목** " + " · ".join(unconfirmed))
+            todo.append("**개발 전 확인** " + " · ".join(unconfirmed))
         if questions:
             todo.append(_rpa_numbered(questions))
         parts.append("\n\n".join(todo))
 
+    parts.append(f"{sub} 1. 개발 착수 체크리스트\n\n{_checklist_table(report)}")
     parts.append(
-        f"{sub} 1. 업무 개요\n\n| 항목 | 내용 |\n|---|---|\n"
+        f"{sub} 2. 업무 개요\n\n| 항목 | 내용 |\n|---|---|\n"
         f"| 업무명 | {_escape_table_cell(report.process_name)} |\n"
         f"| 담당 부서 | {_escape_table_cell(report.department)} |\n"
         f"| 업무 담당자 | {_escape_table_cell(report.process_owner)} |\n"
@@ -202,39 +224,38 @@ def render_rpa_task_section(
         f"| 출력 데이터 | {_inline(report.output_data)} |"
     )
     parts.append(
-        f"{sub} 2. 현행 업무(AS-IS)\n\n{report.current_process_summary}\n\n{_process_steps_table(report)}"
+        f"{sub} 3. 현행 업무(AS-IS)\n\n{report.current_process_summary}\n\n{_process_steps_table(report)}"
     )
     parts.append(
-        f"{sub} 3. 업무 규칙과 예외\n\n"
+        f"{sub} 4. 업무 규칙과 예외\n\n"
         + _labeled("업무 규칙", _rpa_numbered(report.business_rules))
         + "\n\n"
         + _labeled("예외사항", _rpa_numbered(report.exceptions))
     )
     parts.append(
-        f"{sub} 4. 자동화 검토\n\n"
-        + "\n\n".join(
-            _labeled(label, _rpa_bullets(values))
-            for label, values in (
-                ("자동화 대상", report.automation_scope),
-                ("자동화 제외", report.out_of_scope),
-                ("현행 문제점", report.pain_points),
-                ("기대효과", report.expected_benefits),
-            )
-        )
+        f"{sub} 5. 자동화 범위\n\n"
+        + _labeled_lists((("자동화 대상", report.automation_scope), ("자동화 제외", report.out_of_scope)))
     )
     parts.append(
-        f"{sub} 5. 리스크·보안·선행조건\n\n"
-        + "\n\n".join(
-            _labeled(label, _rpa_bullets(values))
-            for label, values in (
-                ("리스크", report.risks),
-                ("보안·개인정보·권한", report.security_considerations),
-                ("선행조건", report.dependencies),
-            )
+        f"{sub} 6. 보안·선행조건\n\n"
+        + _labeled_lists(
+            (("보안·개인정보·권한", report.security_considerations), ("선행조건", report.dependencies))
         )
     )
     actions = _action_items_table(report) if report.action_items else NOT_STATED
-    parts.append(f"{sub} 6. 후속조치\n\n{actions}")
+    parts.append(f"{sub} 7. 후속조치\n\n{actions}")
+    parts.append(
+        f"{sub} 부록. 도입 검토\n\n"
+        + _labeled("자동화 가능성", f"**{report.automation_feasibility}**")
+        + "\n\n"
+        + _labeled_lists(
+            (
+                ("현행 문제점", report.pain_points),
+                ("기대효과", report.expected_benefits),
+                ("리스크", report.risks),
+            )
+        )
+    )
     return "\n\n".join(parts) + "\n"
 
 
@@ -249,11 +270,12 @@ def rpa_overview_rows(batch: RpaBusinessAnalysisBatch) -> list[dict[str, object]
         {
             "ID": segment.task_id,
             "과제명": segment.task_name,
-            "자동화 가능성": report.automation_feasibility,
+            "개발 준비도": rpa_readiness(report),
+            "확인 필요": rpa_followup_count(report),
             "수행 주기": report.frequency,
             "월 처리량": report.monthly_volume,
             "건당 처리시간": report.average_handling_time,
-            "확인 필요": rpa_followup_count(report),
+            "자동화 가능성": report.automation_feasibility,
         }
         for segment, report in zip(batch.task_segments, batch.reports, strict=True)
     ]
@@ -265,7 +287,7 @@ def _render_rpa_batch(batch: RpaBusinessAnalysisBatch) -> str:
     table = "\n".join(
         [
             "| " + " | ".join(columns) + " |",
-            "|---|---|:---:|---|---|---|---:|",
+            "|---|---|:---:|---:|---|---|---|:---:|",
             *(
                 "| " + " | ".join(_escape_table_cell(str(row[c])) for c in columns) + " |"
                 for row in rows
@@ -279,7 +301,7 @@ def _render_rpa_batch(batch: RpaBusinessAnalysisBatch) -> str:
     )
     return f"""# {batch.title}
 
-> RPA 과제 **{len(rows)}개** · 확인 필요 **{pending}건**
+> RPA 과제 **{len(rows)}개** · 개발 전 확인 필요 **{pending}건**
 
 ## 과제 요약
 

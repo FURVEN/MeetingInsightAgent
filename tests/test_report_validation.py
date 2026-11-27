@@ -65,3 +65,21 @@ def test_rpa_report_is_validated_independently(
     result = validate_report(cited_state(rpa_report))
     assert result["validation_errors"] == []
     assert result["report"].process_name == "거래내역 대사"
+
+
+def test_dev_checklist_is_normalized_to_every_item_in_order() -> None:
+    from meeting_agent.dev_checklist import DEV_CHECKLIST_KEYS
+    from meeting_agent.schemas import DevChecklistItem
+    from meeting_agent.workflows.report_validation import normalize_dev_checklist
+
+    items = normalize_dev_checklist([
+        DevChecklistItem(key="output_spec", status="확인됨", detail="XLSX", missing=""),
+        DevChecklistItem(key="output_spec", status="미확인", detail="", missing="중복"),
+        DevChecklistItem(key="system_access", status="확인됨", detail=" ", missing=""),
+    ])
+
+    assert [item.key for item in items] == list(DEV_CHECKLIST_KEYS)
+    by_key = {item.key: item for item in items}
+    assert by_key["output_spec"].detail == "XLSX"  # first occurrence wins
+    assert by_key["system_access"].status == "미확인"  # confirmed without detail is not confirmed
+    assert by_key["notification"].status == "미확인"  # missing keys are filled in

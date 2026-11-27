@@ -163,3 +163,17 @@ def test_revision_failure_keeps_partial_handoff(classification, rpa_report):
     assert result.status == PipelineStatus.COMPLETED_WITH_WARNING
     assert any(row.category == "근거 확인 필요" for row in task_followups(result, "T01"))
     assert all(row.category != "근거가 있는 내용" for row in task_followups(result, "T01"))
+
+
+def test_checklist_questions_carry_their_topic(rpa_report, approved_rpa_review, rpa_task_batch):
+    from meeting_agent.followup import task_followups
+    from meeting_agent.schemas import PipelineResult, RpaBusinessAnalysisBatch
+
+    question = ClarificationQuestion(field="system_access", question="OTP를 쓰나요?", reason="인증", priority="blocking")
+    review = approved_rpa_review.model_copy(update={"questions": [question]})
+    batch = RpaBusinessAnalysisBatch(title="t", task_segments=rpa_task_batch.tasks, reports=[rpa_report])
+    result = PipelineResult(request_id="r", status=PipelineStatus.NEEDS_INPUT, report=batch,
+                            rpa_task_batch=rpa_task_batch, task_reviews={"T01": review})
+
+    row = next(r for r in task_followups(result, "T01") if r.key == "question:system_access")
+    assert row.topic == "시스템 접속·인증"

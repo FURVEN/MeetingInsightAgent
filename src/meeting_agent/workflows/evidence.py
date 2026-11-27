@@ -1,12 +1,21 @@
 """Match final report fields to excerpts in their original task or answer."""
 
+import re
 from collections import defaultdict
 from collections.abc import Iterator
 
+from meeting_agent.dev_checklist import CHECKLIST_BY_KEY
 from meeting_agent.schemas import (
     EvidenceItem, GeneratedReport, MeetingReport, RpaBusinessAnalysisBatch,
     RpaBusinessAnalysisReport, WorkflowState,
 )
+
+
+# Field shapes that target_fields can produce. A leftover citation of this shape points at
+# a claim the report no longer has; a citation of any other field (title, purpose, ...) is
+# only an extra the model added and is ignored rather than failing validation.
+MEETING_TARGET = re.compile(r"(decisions\.\d+|action_items\.\d+\.(task|owner|due_date))")
+RPA_TARGET = re.compile(r"(process_steps\.\d+\.action|business_rules\.\d+|exceptions\.\d+|dev_checklist\.\w+)")
 
 
 def target_fields(report: MeetingReport | RpaBusinessAnalysisReport) -> Iterator[tuple[str, str, str]]:
@@ -24,6 +33,9 @@ def target_fields(report: MeetingReport | RpaBusinessAnalysisReport) -> Iterator
         for field, label in (("business_rules", "업무 규칙"), ("exceptions", "예외")):
             for i, value in enumerate(getattr(report, field), 1):
                 yield f"{field}.{i}", f"{label} {i}", value
+        for item in report.dev_checklist:
+            if item.status in ("확인됨", "일부 확인") and item.detail:
+                yield f"dev_checklist.{item.key}", f"체크리스트 · {CHECKLIST_BY_KEY[item.key].label}", item.detail
 
 
 def normalized(text: str) -> str:
@@ -68,5 +80,11 @@ def check_evidence(state: WorkflowState, report: GeneratedReport) -> tuple[list[
             items.append(EvidenceItem(group=display_group, label=label, claim=claim, citation=match))
             if not match:
                 errors.append(f"{group} {field} ({claim}): 근거 확인 필요")
-    errors.extend(f"잘못된 근거 참조: {task} {field}" for task, field in by_field)
+    known_tasks = {task_id for task_id, *_ in groups}
+    shape = MEETING_TARGET if isinstance(report, MeetingReport) else RPA_TARGET
+    errors.extend(
+        f"잘못된 근거 참조: {task} {field}"
+        for task, field in by_field
+        if task not in known_tasks or shape.fullmatch(field)
+    )
     return items, errors

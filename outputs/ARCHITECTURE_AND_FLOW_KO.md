@@ -143,7 +143,8 @@ flowchart TD
 
     V -->|"검증 오류·재시도 가능"| REV["Report Validation Reviser"]
     REV --> V
-    V -->|"검증 통과"| REVIEW["RPA Completeness Reviewer<br/>+ 결정적 누락 규칙"]
+    V -->|"검증 통과"| REVIEW["RPA Completeness Reviewer<br/>+ 개발 착수 체크리스트 규칙"]
+    V -->|"재시도 후에도 오류<br/>경고·Notion 자동 게시 차단"| REVIEW
 
     REVIEW --> ACTION{"검토 결과"}
     ACTION -->|"approve"| MD["통합 Markdown 렌더링"]
@@ -164,7 +165,8 @@ flowchart TD
 ```
 
 다과제 질문은 과제별 첫 질문을 우선 후보로 배치한 뒤 우선순위 순으로 채운다. 한
-라운드에 표시하지 못한 질문 수는 경고에 남기며 다음 검토에서 다시 계산한다.
+라운드에 표시하지 못한 질문 수는 경고에 남기며 다음 검토에서 다시 계산한다. 체크리스트에서 나온
+질문을 포함한 전체 질문은 과제별 `task_reviews`에 보관되어 '현업 확인 정리' 다운로드에 모두 들어간다.
 
 ## 8. Notion 자동·수동 게시 흐름
 

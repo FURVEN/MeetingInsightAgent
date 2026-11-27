@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+from meeting_agent.dev_checklist import DEV_CHECKLIST_KEYS
 from meeting_agent.workflows.evidence import check_evidence
 from meeting_agent.schemas import (
     ActionItem,
+    DevChecklistItem,
     WorkflowState,
     MeetingReport,
     RpaBusinessAnalysisBatch,
@@ -98,6 +100,25 @@ def _normalize_process_step(step: RpaProcessStep) -> RpaProcessStep:
     )
 
 
+def normalize_dev_checklist(items: list[DevChecklistItem]) -> list[DevChecklistItem]:
+    """One item per checklist key in canonical order; gaps become 미확인.
+
+    Normalizing instead of raising validation errors keeps a model slip here from
+    triggering another revision round.
+    """
+
+    by_key: dict[str, DevChecklistItem] = {}
+    for item in items:
+        by_key.setdefault(item.key, item)
+    normalized = []
+    for key in DEV_CHECKLIST_KEYS:
+        item = by_key.get(key) or DevChecklistItem(key=key, status="미확인", detail="", missing="")
+        if item.status in ("확인됨", "일부 확인") and not item.detail:
+            item = item.model_copy(update={"status": "미확인"})
+        normalized.append(item)
+    return normalized
+
+
 def _validate_rpa_report(
     report: RpaBusinessAnalysisReport,
 ) -> tuple[RpaBusinessAnalysisReport, list[str]]:
@@ -138,6 +159,7 @@ def _validate_rpa_report(
             errors.append(f"후속조치 {index}의 할 일이 비어 있습니다.")
         normalized_items.append(normalized)
     updates["action_items"] = normalized_items
+    updates["dev_checklist"] = normalize_dev_checklist(report.dev_checklist)
 
     return report.model_copy(update=updates), errors
 

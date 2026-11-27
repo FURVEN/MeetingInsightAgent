@@ -7,6 +7,8 @@ from typing import Generic, TypeVar, Literal, TypeAlias, TypedDict
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from meeting_agent.dev_checklist import DEV_CHECKLIST_KEYS, ChecklistStatus
+
 
 class MeetingType(str, Enum):
     PROJECT = "project"
@@ -143,6 +145,25 @@ class RpaProcessStep(BaseModel):
         return str(value).strip()
 
 
+DevChecklistKey: TypeAlias = Literal[DEV_CHECKLIST_KEYS]  # type: ignore[valid-type]
+
+
+class DevChecklistItem(BaseModel):
+    """One development-readiness item; see meeting_agent.dev_checklist for the full list."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    key: DevChecklistKey
+    status: ChecklistStatus
+    detail: str = Field(description="원문에서 확인된 내용. 없으면 빈 문자열")
+    missing: str = Field(description="개발 전에 더 확인해야 할 부분. 없으면 빈 문자열")
+
+    @field_validator("detail", "missing", mode="before")
+    @classmethod
+    def strip_text(cls, value: object) -> str:
+        return "" if value is None else str(value).strip()
+
+
 class RpaBusinessAnalysisReport(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -172,6 +193,8 @@ class RpaBusinessAnalysisReport(BaseModel):
     dependencies: list[str] = Field(default_factory=list)
     open_questions: list[str] = Field(default_factory=list)
     action_items: list[ActionItem] = Field(default_factory=list)
+    # Defaults to empty so work files saved before the checklist existed still load.
+    dev_checklist: list[DevChecklistItem] = Field(default_factory=list)
 
     @field_validator("title", "process_name", "purpose", "current_process_summary")
     @classmethod

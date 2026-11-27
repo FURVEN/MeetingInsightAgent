@@ -87,3 +87,31 @@ def test_citations_display_in_app_only(is_rpa, report, rpa_report, rpa_task_batc
     notion = RecordingNotion()
     publish_report(markdown, Settings(enable_notion_publish=True, notion_token="mock", notion_parent_page_id=PAGE_ID), client=notion)
     assert quote not in str(notion.pages.create_calls[0])
+
+
+def test_extra_citations_of_uncited_fields_do_not_fail_validation(rpa_report, rpa_task_batch):
+    segment = rpa_task_batch.tasks[0]
+    batch = RpaBusinessAnalysisBatch(title="검토", task_segments=[segment], reports=[rpa_report])
+    quote = segment.source_text.split(".")[0]
+    citations = [
+        cite("title", rpa_report.title, quote, "T01"),
+        cite("systems.1", "ERP", quote, "T01"),
+        cite("action_items.1.task", "예외 유형 정리", quote, "T01"),
+        cite("exceptions.1", rpa_report.exceptions[0], quote, "T09"),
+    ]
+    _, errors = check_evidence({"transcript": segment.source_text, "rpa_task_batch": rpa_task_batch,
+                                "citations": citations}, batch)
+
+    wrong = [e for e in errors if e.startswith("잘못된 근거 참조")]
+    assert wrong == ["잘못된 근거 참조: T09 exceptions.1"]
+
+
+def test_confirmed_checklist_details_need_evidence(rpa_report):
+    from meeting_agent.workflows.evidence import target_fields
+
+    fields = {field for field, _, _ in target_fields(rpa_report)}
+    assert "dev_checklist.system_access" in fields
+    unconfirmed = rpa_report.model_copy(update={"dev_checklist": [
+        item.model_copy(update={"status": "미확인"}) for item in rpa_report.dev_checklist
+    ]})
+    assert not any(f.startswith("dev_checklist.") for f, _, _ in target_fields(unconfirmed))

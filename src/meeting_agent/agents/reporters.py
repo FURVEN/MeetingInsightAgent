@@ -29,9 +29,12 @@ def _agent(name: str, instructions: str, model: str, output_type: type) -> Agent
 담당자와 기한은 각각 명시된 경우만 기록하고 나머지는 미정으로 둔다. 상대 기한을 보존한다.
 각 citation에 task_id(일반 회의록은 빈 문자열, RPA는 제공된 과제 ID),
 field, claim(최종 필드값 그대로), source, quote(해당 주장을 뒷받침하는 짧은 원문 그대로)를 쓴다.
-field는 decisions.1, action_items.1.task, action_items.1.owner, action_items.1.due_date,
-process_steps.1.action, business_rules.1, exceptions.1 형식이다.
-번호는 1부터 시작하며 process_steps만 단계의 order 값을 쓴다. 모든 해당 항목을 인용하되 미정은 생략한다.
+인용 대상 field는 다음뿐이다. 이 목록의 항목은 하나도 빠짐없이 인용하고, 목록 밖 field(title, purpose,
+systems 등)는 인용하지 않는다.
+- 일반 회의록: decisions.N, action_items.N.task, action_items.N.owner, action_items.N.due_date
+- RPA: process_steps.N.action, business_rules.N, exceptions.N,
+  dev_checklist.<key>(status가 확인됨 또는 일부 확인인 항목, claim은 detail 그대로)
+번호는 1부터 시작하며 process_steps만 단계의 order 값을 쓴다. 미정인 값은 인용하지 않는다.
 source는 transcript 또는 제공된 보충 답변의 고유 키다. 다른 과제나 다른 답변을 인용하지 않는다.
 수정 시에도 최종 보고서에 맞는 전체 citations를 다시 반환한다."""
     schema = AgentOutputSchema(output_type)

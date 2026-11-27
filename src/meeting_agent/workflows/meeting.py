@@ -38,6 +38,8 @@ from meeting_agent.schemas import (
 
 ProgressCallback = Callable[[str], None]
 
+VALIDATION_WARNING = "자동 수정 후에도 일부 검증 항목이 남았습니다. 게시 전 내용을 확인해 주세요."
+
 
 class MeetingWorkflow:
     """Explicit orchestration so agent roles, retries, and stop points stay visible."""
@@ -97,10 +99,7 @@ class MeetingWorkflow:
             state,
             {
                 "report_markdown": render_report_markdown(state["report"]),
-                "warnings": [
-                    *state.get("warnings", []),
-                    "자동 수정 후에도 일부 검증 항목이 남았습니다. 게시 전 내용을 확인해 주세요.",
-                ],
+                "warnings": [*state.get("warnings", []), VALIDATION_WARNING],
                 "status": PipelineStatus.COMPLETED_WITH_WARNING,
                 "current_step": "completed_with_warning",
             },
@@ -172,16 +171,25 @@ class MeetingWorkflow:
         )
 
     def _revise_or_keep_draft(self, state: WorkflowState) -> bool:
+        """Revise once; an RPA draft is kept (False) when the revision call fails."""
+
         try:
             changes = revise_report(state, self.agent_runner, self.chat_model)
         except ReportGenerationError:
             if state.get("report_template") != ReportTemplate.RPA_BUSINESS_ANALYSIS:
                 raise
             state["warnings"] = [*state.get("warnings", []), "자동 수정 호출을 완료하지 못해 기존 과제별 초안을 표시합니다."]
-            self._finish_validation_warning(state)
             return False
         self._apply(state, changes)
         return True
+
+    def _keep_rpa_validation_warning(self, state: WorkflowState) -> None:
+        """Carry on to the completeness review so the analyst still gets questions."""
+
+        warnings = list(state.get("warnings", []))
+        if VALIDATION_WARNING not in warnings:
+            warnings.append(VALIDATION_WARNING)
+        self._apply(state, {"warnings": warnings, "notion_publish_blocked": True})
 
     def _analyze_report(self, state: WorkflowState) -> WorkflowState:
         while True:
@@ -190,12 +198,12 @@ class MeetingWorkflow:
                 limit = self.settings.max_report_retries
                 if state.get("evidence_errors"):
                     limit = min(limit, 1)
-                if state.get("retry_count", 0) < limit:
-                    if self._revise_or_keep_draft(state):
-                        continue
+                if state.get("retry_count", 0) < limit and self._revise_or_keep_draft(state):
+                    continue
+                if state.get("report_template") != ReportTemplate.RPA_BUSINESS_ANALYSIS:
+                    self._finish_validation_warning(state)
                     return state
-                self._finish_validation_warning(state)
-                return state
+                self._keep_rpa_validation_warning(state)
 
             if state.get("report_template") != ReportTemplate.RPA_BUSINESS_ANALYSIS:
                 self._render(state)
@@ -229,7 +237,6 @@ class MeetingWorkflow:
                 self._apply(state, prepare_rpa_revision(state))
                 if self._revise_or_keep_draft(state):
                     continue
-                return state
             self._apply(
                 state,
                 accept_rpa_review_warnings(state, reason="revision_limit"),

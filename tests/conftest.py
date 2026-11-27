@@ -9,8 +9,10 @@ from types import SimpleNamespace
 
 import pytest
 
+from meeting_agent.dev_checklist import DEV_CHECKLIST
 from meeting_agent.schemas import (
     ActionItem,
+    DevChecklistItem,
     MeetingClassification,
     MeetingReport,
     MeetingType,
@@ -145,7 +147,17 @@ def rpa_report() -> RpaBusinessAnalysisReport:
         action_items=[
             ActionItem(task="예외 유형 정리", owner="김담당", due_date="금요일")
         ],
+        dev_checklist=confirmed_checklist(),
     )
+
+
+def confirmed_checklist() -> list[DevChecklistItem]:
+    """A development checklist with every item confirmed, so approval flows stay approvable."""
+
+    return [
+        DevChecklistItem(key=spec.key, status="확인됨", detail=f"{spec.label} 확인 내용", missing="")
+        for spec in DEV_CHECKLIST
+    ]
 
 
 @pytest.fixture
