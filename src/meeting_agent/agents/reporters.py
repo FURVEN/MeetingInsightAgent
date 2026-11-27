@@ -29,6 +29,7 @@ def _agent(name: str, instructions: str, model: str, output_type: type) -> Agent
 담당자와 기한은 각각 명시된 경우만 기록하고 나머지는 미정으로 둔다. 상대 기한을 보존한다.
 각 citation에 task_id(일반 회의록은 빈 문자열, RPA는 제공된 과제 ID),
 field, claim(최종 필드값 그대로), source, quote(해당 주장을 뒷받침하는 짧은 원문 그대로)를 쓴다.
+떨어져 있는 원문 구절 여러 개가 필요하면 quote에 구절마다 줄을 바꿔 각각 원문 그대로 쓴다.
 인용 대상 field는 다음뿐이다. 이 목록의 항목은 하나도 빠짐없이 인용하고, 목록 밖 field(title, purpose,
 systems 등)는 인용하지 않는다.
 - 일반 회의록: decisions.N, action_items.N.task, action_items.N.owner, action_items.N.due_date

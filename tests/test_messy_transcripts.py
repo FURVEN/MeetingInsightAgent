@@ -194,3 +194,42 @@ def test_transcript_analysis_carries_the_glossary(classification, report) -> Non
                                   settings=Settings(), agent_runner=client)
     assert result.glossary == {"이알피": "ERP"}
     assert "<glossary>" in client.responses.calls[1]["prompt"]  # meeting writer
+
+
+def test_a_claim_can_cite_separate_passages_of_its_own_task(rpa_report, rpa_task_batch) -> None:
+    from meeting_agent.text_match import locate_all
+
+    source = "다 맞으면 정상이라고 표시해요\n안 맞는 건요?\n부분 입금 된 거는 담당자가 판단해요"
+    assert locate_all("다 맞으면 정상이라고 표시해요\n부분 입금 된 거는 담당자가 판단해요", source) == (
+        "다 맞으면 정상이라고 표시해요\n부분 입금 된 거는 담당자가 판단해요"
+    )
+    assert locate_all("다 맞으면 정상이라고 표시해요 … 팀장 승인", source) is None  # every passage must be there
+
+    segment = rpa_task_batch.tasks[0].model_copy(update={"source_text": source, "source_excerpts": []})
+    report = rpa_report.model_copy(update={"business_rules": ["정상 표시, 부분 입금은 담당자 판단"], "exceptions": [],
+                                           "process_steps": [], "dev_checklist": []})
+    batch = RpaBusinessAnalysisBatch(title="t", task_segments=[segment], reports=[report])
+    citation = Citation(task_id="T01", field="business_rules.1", claim="정상 표시, 부분 입금은 담당자 판단",
+                        source="transcript", quote="다 맞으면 정상이라고 표시해요\n부분 입금 된 거는 담당자가 판단해요")
+    rows, errors = check_evidence({"transcript": source, "citations": [citation],
+                                   "rpa_task_batch": rpa_task_batch.model_copy(update={"tasks": [segment]})}, batch)
+    assert rows[0].citation is not None and not errors
+
+
+def test_cited_passages_may_come_from_different_excerpts_of_the_task(rpa_report, rpa_task_batch) -> None:
+    transcript = "다 맞으면 정상이라고 표시해요\n안 맞는 건요?\n부분 입금 된 거는 담당자가 판단해요\n다른 과제 이야기"
+    segment = rpa_task_batch.tasks[0].model_copy(update={
+        "source_text": "다 맞으면 정상이라고 표시해요\n부분 입금 된 거는 담당자가 판단해요",
+        "source_excerpts": ["다 맞으면 정상이라고 표시해요", "부분 입금 된 거는 담당자가 판단해요"],
+    })
+    report = rpa_report.model_copy(update={"business_rules": ["정상 표시, 부분 입금은 담당자 판단"], "exceptions": [],
+                                           "process_steps": [], "dev_checklist": []})
+    batch = RpaBusinessAnalysisBatch(title="t", task_segments=[segment], reports=[report])
+    cited = lambda quote: Citation(task_id="T01", field="business_rules.1", claim="정상 표시, 부분 입금은 담당자 판단",
+                                   source="transcript", quote=quote)
+    state = {"transcript": transcript, "rpa_task_batch": rpa_task_batch.model_copy(update={"tasks": [segment]})}
+
+    rows, _ = check_evidence({**state, "citations": [cited("다 맞으면 정상이라고 표시해요\n부분 입금 된 거는 담당자가 판단해요")]}, batch)
+    assert rows[0].citation is not None
+    rows, _ = check_evidence({**state, "citations": [cited("다 맞으면 정상이라고 표시해요\n다른 과제 이야기")]}, batch)
+    assert rows[0].citation is None  # a passage from outside the task does not count

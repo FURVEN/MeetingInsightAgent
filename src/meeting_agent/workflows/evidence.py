@@ -5,7 +5,7 @@ from collections import defaultdict
 from collections.abc import Iterator
 
 from meeting_agent.dev_checklist import CHECKLIST_BY_KEY
-from meeting_agent.text_match import locate
+from meeting_agent.text_match import locate_all as locate
 from meeting_agent.schemas import (
     EvidenceItem, GeneratedReport, MeetingReport, RpaBusinessAnalysisBatch,
     RpaBusinessAnalysisReport, WorkflowState,
@@ -69,7 +69,8 @@ def check_evidence(state: WorkflowState, report: GeneratedReport) -> tuple[list[
             for citation in candidates:
                 if citation.source == "transcript":
                     span = locate(citation.quote, transcript)
-                    found = bool(span) and any(locate(citation.quote, excerpt) for excerpt in excerpts)
+                    # Passages of one claim may sit in different excerpts of the same task.
+                    found = bool(span) and bool(locate(citation.quote, "\n".join(excerpts)))
                 else:
                     answer = state.get("answer_sources", {}).get(citation.source, "")
                     same_task = citation.source.startswith(task_id + ".") if task_id else isinstance(task_report, RpaBusinessAnalysisReport)

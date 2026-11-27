@@ -8,6 +8,10 @@ characters a transcript gets wrong most often.
 
 from __future__ import annotations
 
+import re
+
+FRAGMENT_BREAK = re.compile(r"\n+|…|\.\.\.")
+
 
 def _letters(text: str) -> tuple[str, list[int]]:
     """Lower-cased letters and digits of ``text`` with each one's original index."""
@@ -38,3 +42,19 @@ def locate(quote: str, text: str) -> str | None:
     if start < 0:
         return None
     return text[positions[start] : positions[start + len(needle) - 1] + 1]
+
+
+def locate_all(quote: str, text: str) -> str | None:
+    """Like :func:`locate`, for a quote that joins separate passages with line breaks or "…".
+
+    Every passage must be in ``text``; the spans are returned joined by a line break.
+    """
+
+    whole = locate(quote, text)
+    if whole:
+        return whole  # one continuous passage, even if the model broke the line
+    fragments = [part for part in FRAGMENT_BREAK.split(quote) if any(c.isalnum() for c in part)]
+    if len(fragments) < 2:
+        return None
+    spans = [locate(part, text) for part in fragments]
+    return None if None in spans else "\n".join(spans)
