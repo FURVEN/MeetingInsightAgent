@@ -72,7 +72,7 @@ def test_service_preserves_selected_rpa_template(
     assert result.report_template == ReportTemplate.RPA_BUSINESS_ANALYSIS
     assert isinstance(result.report, RpaBusinessAnalysisBatch)
     assert len(result.report.reports) == 1
-    assert "현행 프로세스 단계" in (result.report_markdown or "")
+    assert "현행 업무(AS-IS)" in (result.report_markdown or "")
 
 
 def test_existing_transcript_skips_audio_transcription(

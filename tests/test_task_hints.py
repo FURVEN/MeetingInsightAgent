@@ -101,7 +101,9 @@ def test_followup_ui_answer_and_edit(monkeypatch, classification, rpa_report, ap
     element(ui.text_area, "전사문 붙여넣기").set_value(TEXT)
     element(ui.text_area, "과제명 (선택)").set_value("다운로드").run()
     element(ui.button, "분석 시작").click().run()
-    assert not ui.exception and ui.tabs[0].label == "과제별 후속 정리"
+    labels = [tab.label for tab in ui.tabs]
+    assert not ui.exception and labels[0] == "과제별 RPA 업무분석서" and "현업 확인 정리" in labels
+    assert any(label.startswith("T01 · ") for label in labels)  # one tab per task
     edit = next(s for s in ui.text_area if s.value == "샘플 파일 요청")
     edit.set_value("비식별 샘플 요청").run()
     element(ui.text_area, "답변 1").set_value("별도 인증이 필요합니다.")

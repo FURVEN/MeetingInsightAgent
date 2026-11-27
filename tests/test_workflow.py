@@ -173,7 +173,7 @@ def test_rpa_template_generates_rpa_analysis(
     assert result["status"] == PipelineStatus.COMPLETED
     assert isinstance(result["report"], RpaBusinessAnalysisBatch)
     assert len(result["report"].reports) == 1
-    assert "## 4. 현행 프로세스 단계" in result["report_markdown"]
+    assert "## 2. 현행 업무(AS-IS)" in result["report_markdown"]
     assert client.responses.calls[1]["output_type"] is RpaTaskBatch
     assert client.responses.calls[2]["output_type"] is CitedReport[RpaBusinessAnalysisReport]
     assert result["rpa_review"].completeness_score == 95
@@ -235,9 +235,9 @@ def test_one_transcript_generates_one_report_per_rpa_task(
     assert result["status"] == PipelineStatus.COMPLETED
     assert len(result["report"].reports) == 2
     assert [task.task_id for task in result["rpa_task_batch"].tasks] == ["T01", "T02"]
-    assert "**2개 RPA 과제**" in result["report_markdown"]
-    assert "[T01] 거래내역 다운로드" in result["report_markdown"]
-    assert "[T02] 거래내역 대사" in result["report_markdown"]
+    assert "RPA 과제 **2개**" in result["report_markdown"]
+    assert "## T01 · 거래내역 다운로드" in result["report_markdown"]
+    assert "## T02 · 거래내역 대사" in result["report_markdown"]
     assert len(client.responses.calls) == 6
 
 

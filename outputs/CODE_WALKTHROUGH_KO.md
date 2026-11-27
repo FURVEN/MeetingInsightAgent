@@ -832,24 +832,20 @@ def _bullet_list(values: list[str]) -> str:
     return "\n".join(f"- {value}" for value in cleaned)
 ```
 
-빈 섹션을 그냥 두면 "누락"인지 "정말 없음"인지 알 수 없다. 명시적으로 "해당 사항 없음"이라 쓴다.
+빈 섹션을 그냥 두면 "누락"인지 "정말 없음"인지 알 수 없다. 기본 회의록은 명시적으로 "해당 사항 없음"이라 쓴다.
 
-**batch의 제목 단계 낮추기** (`renderer.py:210`):
+RPA 업무분석서는 다르다. 빈 목록은 "없다고 확인됨"이 아니라 "인터뷰에서 언급되지 않음"이므로 `NOT_STATED`("인터뷰에서 확인되지 않음")로 쓴다. `rpa_unconfirmed_items`가 `미정` 값과 빈 핵심 목록을 모아 과제 맨 앞의 "확인 필요 사항"에 표시하고, `rpa_followup_count`는 그 수에 추가 확인 질문 수를 더해 과제 요약표의 "확인 필요" 열을 만든다.
+
+**과제 단위 렌더링과 제목 단계** (`render_rpa_task_section`):
 
 ```python
-def _demote_rpa_headings(markdown, order, task_id, task_name) -> str:
-    for line in markdown.splitlines():
-        if line.startswith("# "):
-            lines.append(f"## {order}. [{task_id}] {task_name}")
-        elif line.startswith("### "):
-            lines.append(f"#### {line[4:]}")
-        elif line.startswith("## "):
-            lines.append(f"### {line[3:]}")
+def render_rpa_task_section(report, *, level=1, heading=None) -> str:
+    top, sub = "#" * level, "#" * (level + 1)
 ```
 
-과제별 분석서는 각각 `# 제목`으로 시작하는데, 이걸 그대로 이어붙이면 문서에 최상위 제목이 여러 개가 된다. 각 과제를 `##`로 한 단계씩 내려 **하나의 문서**로 만든다.
+과제 하나를 그리는 함수가 제목 단계를 인자로 받는다. 단일 분석서는 `level=1`, 다과제 문서는 `level=2`와 `T01 · 과제명` 제목으로 이어 붙여 최상위 제목이 하나인 문서를 만든다. 화면의 과제별 탭은 탭 이름이 제목 역할을 하므로 `heading=""`로 제목 줄을 생략한다. 문자열을 다시 파싱해 제목을 낮추던 방식보다 단순하고, 같은 함수가 문서와 화면을 함께 만든다.
 
-`### `를 `## `보다 **먼저** 검사하는 게 중요하다. 순서가 반대면 `### `가 `## ` 조건에 먼저 걸려 잘못 변환된다.
+다과제 문서의 맨 앞 과제 요약표는 `rpa_overview_rows`가 만든다. 화면 요약표도 같은 행을 쓰고 "근거 확인 필요" 열만 덧붙인다.
 
 ---
 

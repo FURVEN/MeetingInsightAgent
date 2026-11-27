@@ -19,11 +19,14 @@ from meeting_agent.integrations.notion import publish_report
 from meeting_agent.followup import Followup, task_followups
 from meeting_agent.errors import ConfigurationError, InputValidationError
 from meeting_agent.workflows.input_validation import MAX_FILE_BYTES
+from meeting_agent.renderer import render_rpa_task_section, rpa_overview_rows
 from meeting_agent.schemas import (
+    AcceptedChange,
     PipelineResult,
     PipelineStatus,
     QuestionPriority,
     ReportTemplate,
+    RpaBusinessAnalysisBatch,
 )
 from meeting_agent.service import (
     continue_rpa_analysis,
@@ -76,6 +79,25 @@ QUESTION_PRIORITY_LABELS = {
     QuestionPriority.IMPORTANT: "중요",
     QuestionPriority.OPTIONAL: "선택",
 }
+
+# Follow-up rows the analyst has to act on come first; confirmed facts are grouped last.
+FACT_CATEGORY = "근거가 있는 내용"
+FOLLOWUP_ORDER = (
+    "우선 질문",
+    "충돌 확인",
+    "근거 확인 필요",
+    "현업 확인 필요",
+    "요청할 자료",
+    "답변 발견",
+    "변경",
+    "충돌",
+    "추가",
+    "현업 답변",
+)
+
+
+def _followup_rank(row: Followup) -> int:
+    return FOLLOWUP_ORDER.index(row.category) if row.category in FOLLOWUP_ORDER else len(FOLLOWUP_ORDER)
 
 
 def _init_session() -> None:
@@ -130,12 +152,20 @@ def _show_followups(result: PipelineResult, settings: Settings) -> None:
     batch = result.rpa_task_batch
     if not batch:
         return
+    st.caption(
+        "현업에 다시 물어볼 질문과 요청할 자료를 과제별로 정리했습니다. 체크한 항목만 "
+        "‘선택 항목 다운로드’에 포함되며, 질문 문구는 펼쳐서 수정할 수 있습니다."
+    )
     hints = result.task_name_hints
     matched = {t.matched_hint for t in batch.tasks if t.matched_hint}
     if hints:
-        st.write("연결된 과제", [name for name in hints if name in matched])
-        st.write("추가로 발견한 과제", [t.task_name for t in batch.tasks if not t.matched_hint])
-        st.write("인터뷰에서 확인되지 않은 입력명", [name for name in hints if name not in matched])
+        linked_col, found_col, missing_col = st.columns(3)
+        for column, label, names in (
+            (linked_col, "입력한 과제명과 연결", [name for name in hints if name in matched]),
+            (found_col, "추가로 발견한 과제", [t.task_name for t in batch.tasks if not t.matched_hint]),
+            (missing_col, "인터뷰에서 확인되지 않은 과제명", [name for name in hints if name not in matched]),
+        ):
+            column.markdown(f"**{label}**  \n" + (" · ".join(names) or "없음"))
     if not batch.tasks:
         for quote in batch.ambiguous_excerpts:
             st.caption("분류 확인 필요")
@@ -164,14 +194,30 @@ def _show_followups(result: PipelineResult, settings: Settings) -> None:
     for ids, rows in common.items():
         sections.append(("-".join(ids), "공통 질문 · " + ", ".join(ids), rows))
     for section_id, title, rows in sections:
-        st.subheader(title)
         lines = []
         retained = st.session_state.setdefault(f"followup-materials-{result.request_id}-{section_id}", {})
         active_keys = {row.key for row in rows}
         rows.extend(row for key, row in retained.items() if key not in active_keys)
-        for row in rows:
+        facts = [row for row in rows if row.category == FACT_CATEGORY]
+        actions = sorted((row for row in rows if row.category != FACT_CATEGORY), key=_followup_rank)
+        counts = {}
+        for row in actions:
+            counts[row.category] = counts.get(row.category, 0) + 1
+        st.subheader(title)
+        st.caption(" · ".join(f"{name} {count}건" for name, count in counts.items()) or "현업에 확인할 항목이 없습니다.")
+
+        def include(row: Followup, key: str, text: str) -> None:
+            selected = st.checkbox("전달 초안에 포함", saved.get(key, (True, None))[0], key=key + "-include")
+            saved[key] = (selected, text if text != row.text else None)
+            if row.key.startswith("request:") and text != row.text:
+                retained[row.key] = row
+            if selected:
+                origin = " · 분석가 편집" if text != row.text else ""
+                lines.append(f"- [{row.category}{origin}] {text}")
+
+        for row in actions:
             key = f"{result.request_id}-{section_id}-{row.key}"
-            selected, edited = saved.get(key, (True, None))
+            edited = saved.get(key, (True, None))[1]
             with st.expander(f"{row.category} · {edited or row.text}"):
                 for quote in row.quotes:
                     st.text(quote)
@@ -180,13 +226,18 @@ def _show_followups(result: PipelineResult, settings: Settings) -> None:
                 text = row.text
                 if not row.key.startswith(("fact:", "answer:")):
                     text = st.text_area("전달 문구", edited or text, key=key + "-text")
-                selected = st.checkbox("전달 초안에 포함", selected, key=key + "-include")
-                saved[key] = (selected, text if text != row.text else None)
-                if row.key.startswith("request:") and text != row.text:
-                    retained[row.key] = row
-                if selected:
-                    origin = " · 분석가 편집" if text != row.text else ""
-                    lines.append(f"- [{row.category}{origin}] {text}")
+                include(row, key, text)
+        if facts:
+            # Nested expanders are not allowed, so each fact is a compact block in one expander.
+            with st.expander(f"{FACT_CATEGORY} {len(facts)}건 · 원문 인용과 함께 보기"):
+                for row in facts:
+                    key = f"{result.request_id}-{section_id}-{row.key}"
+                    st.markdown(f"**{row.text}**")
+                    if row.reason:
+                        st.caption(row.reason)
+                    for quote in row.quotes:
+                        st.text(quote)
+                    include(row, key, row.text)
         if lines:
             draft.append("## " + title + "\n\n" + "\n".join(lines))
     markdown = "# RPA 과제별 후속 정리\n\n" + "\n\n".join(draft) if draft else ""
@@ -195,70 +246,124 @@ def _show_followups(result: PipelineResult, settings: Settings) -> None:
     _notion_export(result, settings, markdown, followup=True)
 
 
-def _show_result(result: PipelineResult, settings: Settings) -> None:
+def _result_name(result: PipelineResult) -> str:
+    if result.report_template == ReportTemplate.RPA_BUSINESS_ANALYSIS:
+        return "RPA 업무분석서"
+    return "회의록"
+
+
+def _rpa_batch(result: PipelineResult) -> RpaBusinessAnalysisBatch | None:
+    if result.imported_draft or not isinstance(result.report, RpaBusinessAnalysisBatch):
+        return None
+    return result.report
+
+
+def _show_result_summary(result: PipelineResult) -> bool:
+    """Show status, warnings and a one-screen overview; False when the run failed."""
+
     if result.status == PipelineStatus.FAILED:
         for message in result.errors:
             st.error(message)
-        return
+        return False
 
-    result_name = (
-        "RPA 업무분석서"
-        if result.report_template == ReportTemplate.RPA_BUSINESS_ANALYSIS
-        else "회의록"
-    )
+    result_name = _result_name(result)
+    warnings = "".join(f"\n- {warning}" for warning in result.warnings)
     if result.status == PipelineStatus.NEEDS_INPUT:
-        st.info(f"{result_name} 초안을 만들었습니다. Agent의 추가 질문에 답해 주세요.")
-    elif result.status == PipelineStatus.COMPLETED:
+        st.info(f"{result_name} 초안을 만들었습니다. 아래 질문에 답하면 초안에 반영합니다.{warnings}")
+    elif result.status == PipelineStatus.COMPLETED and not warnings:
         st.success(f"{result_name} 생성이 완료되었습니다.")
     else:
-        st.warning(f"{result_name}가 생성되었지만 확인할 경고가 있습니다.")
-
-    for warning in result.warnings:
-        st.warning(warning)
+        st.warning(f"{result_name}가 생성되었지만 확인할 경고가 있습니다.{warnings}")
     for error in result.errors:
         st.error(error)
 
-    if result.classification:
+    batch = _rpa_batch(result)
+    if batch:
+        rows = rpa_overview_rows(batch)
+        for row in rows:
+            group = f"{row['ID']} · {row['과제명']}"
+            row["근거 확인 필요"] = sum(
+                1 for item in result.evidence if item.group == group and item.citation is None
+            )
+        st.dataframe(rows, hide_index=True, width="stretch")
+        if batch.shared_context:
+            st.caption("공통 맥락 · " + " / ".join(batch.shared_context))
+    elif result.classification and result.report_template == ReportTemplate.MEETING:
         meeting_type = result.classification.meeting_type.value
         label = MEETING_TYPE_LABELS.get(meeting_type, meeting_type)
         st.metric("회의 유형", label)
         st.caption(
             f"신뢰도 {result.classification.confidence:.0%} · {result.classification.reason}"
         )
-    if result.rpa_task_batch:
-        st.metric("분리된 RPA 과제", f"{len(result.rpa_task_batch.tasks)}개")
+    return True
 
-    labels = [result_name, "전사문", "실행 정보"]
+
+def _show_accepted_changes(changes: list[AcceptedChange]) -> None:
+    for item in changes:
+        with st.expander(f"후속 인터뷰 · {item.change.task} · {item.change.kind}"):
+            st.write(item.change.summary)
+            if item.change.previous_quote:
+                st.text("이전 초안 · " + item.change.previous_quote)
+            st.text(item.source_label + " · " + item.change.quote)
+
+
+def _show_evidence(result: PipelineResult, groups: list[str] | None = None) -> None:
+    for group in groups or dict.fromkeys(item.group for item in result.evidence):
+        rows = [item for item in result.evidence if item.group == group]
+        if not rows:
+            continue
+        missing = [item.label for item in rows if item.citation is None]
+        if missing:
+            st.warning(f"근거 확인 필요 — {', '.join(missing)}")
+        title = "근거 보기" if groups else f"{group} · 근거 보기"
+        with st.expander(f"{title} ({len(rows)}건)"):
+            for item in rows:
+                st.markdown(f"**{item.label}** · {item.claim}")
+                if item.citation:
+                    source = item.citation.source
+                    st.caption(result.transcript_source_label(item.citation.quote) if source == "transcript" else f"보충 답변 · {source}")
+                    st.text(item.citation.quote)
+                else:
+                    st.caption("근거 확인 필요")
+
+
+def _show_rpa_tasks(result: PipelineResult, batch: RpaBusinessAnalysisBatch) -> None:
+    """One tab per task so the analyst reads a task with its evidence beside it."""
+
+    st.caption("과제를 선택해 분석서와 원문 근거를 함께 확인하세요. 다운로드와 Notion 저장은 전체 과제를 한 문서로 만듭니다.")
+    labels = [f"{s.task_id} · {s.task_name}" for s in batch.task_segments]
+    known = set()
+    for tab, segment, report, label in zip(st.tabs(labels), batch.task_segments, batch.reports, labels, strict=True):
+        names = {segment.task_id, segment.task_name}
+        known |= names
+        with tab:
+            st.markdown(render_rpa_task_section(report, level=3, heading=""))
+            _show_evidence(result, [label])
+            _show_accepted_changes([c for c in result.accepted_changes if c.change.task in names])
+    _show_accepted_changes([c for c in result.accepted_changes if c.change.task not in known])
+
+
+def _show_result_tabs(result: PipelineResult, settings: Settings) -> None:
+    result_name = _result_name(result)
+    batch = _rpa_batch(result)
     if result.rpa_task_batch:
-        followup_tab, report_tab, transcript_tab, metadata_tab = st.tabs(["과제별 후속 정리", *labels])
+        report_tab, followup_tab, transcript_tab, metadata_tab = st.tabs(
+            [f"과제별 {result_name}", "현업 확인 정리", "전사문", "실행 정보"]
+        )
         with followup_tab:
             _show_followups(result, settings)
     else:
-        report_tab, transcript_tab, metadata_tab = st.tabs(labels)
+        report_tab, transcript_tab, metadata_tab = st.tabs([result_name, "전사문", "실행 정보"])
     with report_tab:
         if result.report_markdown:
             if result.imported_draft:
                 st.caption("이전 분석 초안에서 가져온 문서")
-            st.markdown(result.export_markdown)
-            for item in result.accepted_changes:
-                with st.expander(f"{item.change.task} · {item.change.kind} 근거"):
-                    if item.change.previous_quote:
-                        st.text("이전 초안 · " + item.change.previous_quote)
-                    st.text(item.source_label + " · " + item.change.quote)
-            for group in dict.fromkeys(item.group for item in result.evidence):
-                rows = [item for item in result.evidence if item.group == group]
-                missing = [item.label for item in rows if item.citation is None]
-                if missing:
-                    st.warning(f"{group} · 근거 확인 필요 — {', '.join(missing)}")
-                with st.expander(f"{group} · 근거 보기"):
-                    for item in rows:
-                        st.text(f"{item.label} · {item.claim}")
-                        if item.citation:
-                            source = item.citation.source
-                            st.caption(result.transcript_source_label(item.citation.quote) if source == "transcript" else f"보충 답변 · {source}")
-                            st.text(item.citation.quote)
-                        else:
-                            st.caption("근거 확인 필요")
+            if batch:
+                _show_rpa_tasks(result, batch)
+            else:
+                st.markdown(result.export_markdown)
+                _show_accepted_changes(result.accepted_changes)
+                _show_evidence(result)
             filename = (
                 "rpa-business-analysis.md"
                 if result.report_template == ReportTemplate.RPA_BUSINESS_ANALYSIS
@@ -294,47 +399,62 @@ def _show_result(result: PipelineResult, settings: Settings) -> None:
         )
 
     with metadata_tab:
-        st.json(
-            {
-                "request_id": result.request_id,
-                "status": result.status.value,
-                "report_template": result.report_template.value,
-                "input_mode": result.input_mode.value,
-                "meeting_type": (
-                    result.classification.meeting_type.value
-                    if result.classification
-                    else None
-                ),
-                "notion_page_url": result.notion_page_url,
-                "clarification_round": result.clarification_round,
-                "notion_publish_blocked": result.notion_publish_blocked,
-                "notion_publish_overridden": result.notion_publish_overridden,
-                "agent_metrics": [
-                    metric.model_dump(mode="json") for metric in result.agent_metrics
-                ],
-                "rpa_review": (
-                    result.rpa_review.model_dump(mode="json")
-                    if result.rpa_review
-                    else None
-                ),
-                "rpa_tasks": (
-                    [
-                        task.model_dump(mode="json")
-                        for task in result.rpa_task_batch.tasks
-                    ]
-                    if result.rpa_task_batch
-                    else None
-                ),
-                "warnings": result.warnings,
-                "errors": result.errors,
-            }
-        )
         if result.agent_metrics:
             total_duration = sum(metric.duration_ms for metric in result.agent_metrics)
             total_tokens = sum(metric.total_tokens for metric in result.agent_metrics)
             st.caption(
                 f"Agent 호출 {len(result.agent_metrics)}회 · 누적 {total_duration / 1000:.1f}초 · "
-                f"총 토큰 {total_tokens:,}"
+                f"총 토큰 {total_tokens:,} · 요청 ID {result.request_id}"
+            )
+            st.dataframe(
+                [
+                    {
+                        "Agent": metric.agent_name,
+                        "모델": metric.model,
+                        "소요(초)": round(metric.duration_ms / 1000, 1),
+                        "입력 토큰": metric.input_tokens,
+                        "출력 토큰": metric.output_tokens,
+                    }
+                    for metric in result.agent_metrics
+                ],
+                hide_index=True,
+                width="stretch",
+            )
+        with st.expander("원본 실행 데이터"):
+            st.json(
+                {
+                    "request_id": result.request_id,
+                    "status": result.status.value,
+                    "report_template": result.report_template.value,
+                    "input_mode": result.input_mode.value,
+                    "meeting_type": (
+                        result.classification.meeting_type.value
+                        if result.classification
+                        else None
+                    ),
+                    "notion_page_url": result.notion_page_url,
+                    "clarification_round": result.clarification_round,
+                    "notion_publish_blocked": result.notion_publish_blocked,
+                    "notion_publish_overridden": result.notion_publish_overridden,
+                    "agent_metrics": [
+                        metric.model_dump(mode="json") for metric in result.agent_metrics
+                    ],
+                    "rpa_review": (
+                        result.rpa_review.model_dump(mode="json")
+                        if result.rpa_review
+                        else None
+                    ),
+                    "rpa_tasks": (
+                        [
+                            task.model_dump(mode="json")
+                            for task in result.rpa_task_batch.tasks
+                        ]
+                        if result.rpa_task_batch
+                        else None
+                    ),
+                    "warnings": result.warnings,
+                    "errors": result.errors,
+                }
             )
 
 
@@ -345,7 +465,7 @@ def _show_rpa_clarification_form(
     if result.status != PipelineStatus.NEEDS_INPUT or not review:
         return False, False, {}
 
-    st.subheader("RPA Reviewer Agent 피드백")
+    st.subheader("현업 확인 질문")
     score_col, round_col = st.columns(2)
     score_col.metric("업무분석 완성도", f"{review.completeness_score}점")
     round_col.metric("추가 확인 단계", f"{result.clarification_round + 1}차")
@@ -680,15 +800,16 @@ def main() -> None:
         st.divider()
         st.subheader("분석 결과")
         st.info("분석 결과는 앱에 자동 저장되지 않습니다. 세션이 끝나거나 새 분석으로 결과를 교체하기 전에 .md 파일로 다운로드하거나 Notion에 저장하세요.")
-        _show_result(result, notion_settings)
-        show_continuation(result, settings, api_key, chat_model, transcribe_model)
+        succeeded = _show_result_summary(result)
 
+        # The analyst's next actions sit directly under the overview, before the long tabs.
         apply_answers, proceed_unknowns, answers = _show_rpa_clarification_form(result)
         assignments = {}
         apply_assignment = False
         if result.rpa_task_batch and result.rpa_task_batch.tasks and result.rpa_task_batch.ambiguous_excerpts:
             with st.form("assign-" + result.request_id):
                 st.subheader("분류 확인 필요")
+                st.caption("어느 과제의 발언인지 판단하지 못한 원문입니다. 대상 과제를 고르면 해당 과제 분석에 반영합니다.")
                 names = {s.task_id: s.task_name for s in result.rpa_task_batch.tasks}
                 for quote in result.rpa_task_batch.ambiguous_excerpts:
                     st.text(quote)
@@ -697,6 +818,9 @@ def main() -> None:
                     if target:
                         assignments[quote] = target
                 apply_assignment = st.form_submit_button("선택한 과제에 반영")
+        if succeeded:
+            _show_result_tabs(result, notion_settings)
+        show_continuation(result, settings, api_key, chat_model, transcribe_model)
         deferred = st.session_state.get("defer-" + result.request_id, [])
         if apply_answers or proceed_unknowns or (apply_assignment and assignments):
             if not api_key.strip() and not env_key_available:

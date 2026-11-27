@@ -84,183 +84,214 @@ def _render_meeting_report(report: MeetingReport) -> str:
 """
 
 
+# RPA lists are empty when the interview never mentioned them, which is not the same as
+# "none exist". Saying so keeps an analyst from reading a gap as a confirmed answer.
+NOT_STATED = "_인터뷰에서 확인되지 않음_"
+UNKNOWN_VALUES = {"", "미정", "모름", "확인 필요", "알 수 없음"}
+RPA_SCALAR_FIELDS = (
+    ("department", "담당 부서"),
+    ("process_owner", "업무 담당자"),
+    ("trigger", "업무 발생 조건"),
+    ("frequency", "수행 주기"),
+    ("monthly_volume", "월 처리량"),
+    ("average_handling_time", "건당 처리시간"),
+)
+RPA_LIST_FIELDS = (
+    ("systems", "사용 시스템"),
+    ("input_data", "입력 데이터"),
+    ("output_data", "출력 데이터"),
+    ("process_steps", "업무 단계"),
+    ("business_rules", "업무 규칙"),
+    ("exceptions", "예외사항"),
+    ("automation_scope", "자동화 대상 범위"),
+)
+
+
+def _is_unknown(value: str) -> bool:
+    return value.strip() in UNKNOWN_VALUES
+
+
+def _cleaned(values: list[str]) -> list[str]:
+    return [value.strip() for value in values if value.strip()]
+
+
+def _rpa_bullets(values: list[str]) -> str:
+    cleaned = _cleaned(values)
+    return "\n".join(f"- {value}" for value in cleaned) if cleaned else NOT_STATED
+
+
+def _rpa_numbered(values: list[str]) -> str:
+    # Numbers match the evidence labels ("업무 규칙 2") shown beside the report.
+    cleaned = _cleaned(values)
+    if not cleaned:
+        return NOT_STATED
+    return "\n".join(f"{index}. {value}" for index, value in enumerate(cleaned, 1))
+
+
+def _inline(values: list[str]) -> str:
+    return _escape_table_cell(", ".join(_cleaned(values))) or "미정"
+
+
+def rpa_unconfirmed_items(report: RpaBusinessAnalysisReport) -> list[str]:
+    """Labels of basic fields the interview left unknown or unmentioned."""
+
+    missing = [label for field, label in RPA_SCALAR_FIELDS if _is_unknown(getattr(report, field))]
+    missing += [label for field, label in RPA_LIST_FIELDS if not getattr(report, field)]
+    return missing
+
+
+def rpa_followup_count(report: RpaBusinessAnalysisReport) -> int:
+    return len(rpa_unconfirmed_items(report)) + len(_cleaned(report.open_questions))
+
+
 def _process_steps_table(report: RpaBusinessAnalysisReport) -> str:
-    header = (
-        "| 순서 | 담당 역할 | 업무 내용 | 사용 시스템 | 입력 | 출력 |\n"
-        "|---:|---|---|---|---|---|"
-    )
     if not report.process_steps:
-        return f"{header}\n| - | {EMPTY_VALUE} | - | - | - | - |"
-    rows = []
+        return NOT_STATED
+    rows = ["| # | 담당 | 업무 내용 | 시스템 | 입력 → 출력 |", "|---:|---|---|---|---|"]
     for step in report.process_steps:
-        rows.append(
-            "| {order} | {actor} | {action} | {system} | {input_data} | {output_data} |".format(
-                order=step.order,
-                actor=_escape_table_cell(step.actor),
-                action=_escape_table_cell(step.action),
-                system=_escape_table_cell(step.system),
-                input_data=_escape_table_cell(step.input_data),
-                output_data=_escape_table_cell(step.output_data),
+        if _is_unknown(step.input_data) and _is_unknown(step.output_data):
+            flow = "미정"
+        else:
+            flow = f"{step.input_data} → {step.output_data}"
+        cells = (step.actor, step.action, step.system, flow)
+        rows.append(f"| {step.order} | " + " | ".join(_escape_table_cell(c) for c in cells) + " |")
+    return "\n".join(rows)
+
+
+def _labeled(label: str, body: str) -> str:
+    return f"**{label}**\n\n{body}"
+
+
+def render_rpa_task_section(
+    report: RpaBusinessAnalysisReport,
+    *,
+    level: int = 1,
+    heading: str | None = None,
+) -> str:
+    """Render one task. ``heading=None`` uses the report title; ``heading=""`` omits it."""
+
+    top, sub = "#" * level, "#" * (level + 1)
+    parts = []
+    if heading != "":
+        parts.append(f"{top} {heading or report.title}")
+    parts.append(
+        "| 자동화 가능성 | 수행 주기 | 월 처리량 | 건당 처리시간 |\n|:---:|:---:|:---:|:---:|\n"
+        f"| **{report.automation_feasibility}** | {_escape_table_cell(report.frequency)} | "
+        f"{_escape_table_cell(report.monthly_volume)} | {_escape_table_cell(report.average_handling_time)} |"
+    )
+    parts.append(f"> {report.purpose}")
+
+    unconfirmed = rpa_unconfirmed_items(report)
+    questions = _cleaned(report.open_questions)
+    if unconfirmed or questions:
+        todo = [f"{sub} 확인 필요 사항"]
+        if unconfirmed:
+            todo.append("**미확인 항목** " + " · ".join(unconfirmed))
+        if questions:
+            todo.append(_rpa_numbered(questions))
+        parts.append("\n\n".join(todo))
+
+    parts.append(
+        f"{sub} 1. 업무 개요\n\n| 항목 | 내용 |\n|---|---|\n"
+        f"| 업무명 | {_escape_table_cell(report.process_name)} |\n"
+        f"| 담당 부서 | {_escape_table_cell(report.department)} |\n"
+        f"| 업무 담당자 | {_escape_table_cell(report.process_owner)} |\n"
+        f"| 업무 발생 조건 | {_escape_table_cell(report.trigger)} |\n"
+        f"| 사용 시스템 | {_inline(report.systems)} |\n"
+        f"| 입력 데이터 | {_inline(report.input_data)} |\n"
+        f"| 출력 데이터 | {_inline(report.output_data)} |"
+    )
+    parts.append(
+        f"{sub} 2. 현행 업무(AS-IS)\n\n{report.current_process_summary}\n\n{_process_steps_table(report)}"
+    )
+    parts.append(
+        f"{sub} 3. 업무 규칙과 예외\n\n"
+        + _labeled("업무 규칙", _rpa_numbered(report.business_rules))
+        + "\n\n"
+        + _labeled("예외사항", _rpa_numbered(report.exceptions))
+    )
+    parts.append(
+        f"{sub} 4. 자동화 검토\n\n"
+        + "\n\n".join(
+            _labeled(label, _rpa_bullets(values))
+            for label, values in (
+                ("자동화 대상", report.automation_scope),
+                ("자동화 제외", report.out_of_scope),
+                ("현행 문제점", report.pain_points),
+                ("기대효과", report.expected_benefits),
             )
         )
-    return f"{header}\n" + "\n".join(rows)
+    )
+    parts.append(
+        f"{sub} 5. 리스크·보안·선행조건\n\n"
+        + "\n\n".join(
+            _labeled(label, _rpa_bullets(values))
+            for label, values in (
+                ("리스크", report.risks),
+                ("보안·개인정보·권한", report.security_considerations),
+                ("선행조건", report.dependencies),
+            )
+        )
+    )
+    actions = _action_items_table(report) if report.action_items else NOT_STATED
+    parts.append(f"{sub} 6. 후속조치\n\n{actions}")
+    return "\n\n".join(parts) + "\n"
 
 
 def _render_rpa_analysis(report: RpaBusinessAnalysisReport) -> str:
-    return f"""# {report.title}
-
-> RPA 업무분석 결과 · 자동화 가능성: **{report.automation_feasibility}**
-
-## 1. 업무 기본정보
-
-| 항목 | 내용 |
-|---|---|
-| 업무명 | {_escape_table_cell(report.process_name)} |
-| 담당 부서 | {_escape_table_cell(report.department)} |
-| 업무 담당자 | {_escape_table_cell(report.process_owner)} |
-| 업무 발생 조건 | {_escape_table_cell(report.trigger)} |
-| 수행 주기 | {_escape_table_cell(report.frequency)} |
-| 월 처리량 | {_escape_table_cell(report.monthly_volume)} |
-| 건당 평균 처리시간 | {_escape_table_cell(report.average_handling_time)} |
-
-## 2. 업무 목적
-
-{report.purpose}
-
-## 3. 현행 업무(AS-IS) 요약
-
-{report.current_process_summary}
-
-## 4. 현행 프로세스 단계
-
-{_process_steps_table(report)}
-
-## 5. 사용 시스템
-
-{_bullet_list(report.systems)}
-
-## 6. 입출력 데이터
-
-### 입력 데이터
-
-{_bullet_list(report.input_data)}
-
-### 출력 데이터
-
-{_bullet_list(report.output_data)}
-
-## 7. 업무 규칙 및 예외
-
-### 업무 규칙
-
-{_bullet_list(report.business_rules)}
-
-### 예외사항
-
-{_bullet_list(report.exceptions)}
-
-## 8. 현행 문제점
-
-{_bullet_list(report.pain_points)}
-
-## 9. 자동화 검토
-
-### 자동화 대상 범위
-
-{_bullet_list(report.automation_scope)}
-
-### 자동화 제외 범위
-
-{_bullet_list(report.out_of_scope)}
-
-### 자동화 가능성
-
-**{report.automation_feasibility}**
-
-## 10. 기대효과
-
-{_bullet_list(report.expected_benefits)}
-
-## 11. 리스크 및 보안 고려사항
-
-### 리스크
-
-{_bullet_list(report.risks)}
-
-### 보안·개인정보·권한
-
-{_bullet_list(report.security_considerations)}
-
-## 12. 선행조건 및 추가 확인사항
-
-### 선행조건
-
-{_bullet_list(report.dependencies)}
-
-### 추가 확인사항
-
-{_bullet_list(report.open_questions)}
-
-## 13. 후속조치
-
-{_action_items_table(report)}
-"""
+    return render_rpa_task_section(report)
 
 
-def _demote_rpa_headings(
-    markdown: str,
-    order: int,
-    task_id: str,
-    task_name: str,
-) -> str:
-    lines: list[str] = []
-    for line in markdown.splitlines():
-        if line.startswith("# "):
-            lines.append(f"## {order}. [{task_id}] {task_name}")
-        elif line.startswith("### "):
-            lines.append(f"#### {line[4:]}")
-        elif line.startswith("## "):
-            lines.append(f"### {line[3:]}")
-        else:
-            lines.append(line)
-    return "\n".join(lines).strip()
+def rpa_overview_rows(batch: RpaBusinessAnalysisBatch) -> list[dict[str, object]]:
+    """One comparable row per task, shared by the Markdown summary and the UI table."""
+
+    return [
+        {
+            "ID": segment.task_id,
+            "과제명": segment.task_name,
+            "자동화 가능성": report.automation_feasibility,
+            "수행 주기": report.frequency,
+            "월 처리량": report.monthly_volume,
+            "건당 처리시간": report.average_handling_time,
+            "확인 필요": rpa_followup_count(report),
+        }
+        for segment, report in zip(batch.task_segments, batch.reports, strict=True)
+    ]
 
 
 def _render_rpa_batch(batch: RpaBusinessAnalysisBatch) -> str:
-    task_rows = [
-        f"| {segment.order} | {segment.task_id} | {_escape_table_cell(segment.task_name)} | "
-        f"{report.automation_feasibility} |"
-        for segment, report in zip(batch.task_segments, batch.reports, strict=True)
-    ]
-    task_table = (
-        "| 순서 | 과제 ID | 과제명 | 자동화 가능성 |\n|---:|---|---|---|\n"
-        + "\n".join(task_rows)
+    rows = rpa_overview_rows(batch)
+    columns = list(rows[0])
+    table = "\n".join(
+        [
+            "| " + " | ".join(columns) + " |",
+            "|---|---|:---:|---|---|---|---:|",
+            *(
+                "| " + " | ".join(_escape_table_cell(str(row[c])) for c in columns) + " |"
+                for row in rows
+            ),
+        ]
     )
-    sections = [
-        _demote_rpa_headings(
-            _render_rpa_analysis(report),
-            segment.order,
-            segment.task_id,
-            segment.task_name,
-        )
+    pending = sum(int(row["확인 필요"]) for row in rows)
+    sections = "\n\n---\n\n".join(
+        render_rpa_task_section(report, level=2, heading=f"{segment.task_id} · {segment.task_name}").strip()
         for segment, report in zip(batch.task_segments, batch.reports, strict=True)
-    ]
-    joined_sections = "\n\n---\n\n".join(sections)
+    )
     return f"""# {batch.title}
 
-> 하나의 입력에서 **{len(batch.reports)}개 RPA 과제**를 분리하여 분석했습니다.
+> RPA 과제 **{len(rows)}개** · 확인 필요 **{pending}건**
 
-## 과제 목록
+## 과제 요약
 
-{task_table}
+{table}
 
 ## 공통 맥락
 
-{_bullet_list(batch.shared_context)}
+{_rpa_bullets(batch.shared_context)}
 
 ---
 
-{joined_sections}
+{sections}
 """
 
 
