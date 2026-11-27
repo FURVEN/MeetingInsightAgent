@@ -325,8 +325,9 @@ def review_rpa_completeness(
             warnings.append("보류한 필수 질문은 현업 확인이 필요합니다.")
         if deferred_count:
             deferred_warning = (
-                f"추가 확인 질문 {deferred_count}개는 한 번에 최대 "
-                f"{MAX_QUESTIONS_PER_ROUND}개만 표시하는 정책에 따라 다음 검토 라운드로 미뤘습니다."
+                f"추가 확인 질문 {deferred_count}개는 답변 폼에 표시하지 않았습니다. "
+                f"답변 폼은 한 번에 {MAX_QUESTIONS_PER_ROUND}개만 보여주며, 전체 질문은 "
+                "'현업 확인 정리' 탭에서 내려받을 수 있습니다."
             )
             if deferred_warning not in warnings:
                 warnings.append(deferred_warning)

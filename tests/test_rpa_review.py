@@ -142,7 +142,9 @@ def test_batch_reviewer_caps_total_questions_and_represents_each_task(
     questions = result["rpa_review"].questions
     assert len(questions) == MAX_QUESTIONS_PER_ROUND
     assert {question.task_id for question in questions} == {"T01", "T02"}
-    assert any("다음 검토 라운드" in warning for warning in result["warnings"])
+    assert any("'현업 확인 정리' 탭" in warning for warning in result["warnings"])
+    # The form shows five, but every question stays with its task for the question sheet.
+    assert sum(len(review.questions) for review in result["task_reviews"].values()) > MAX_QUESTIONS_PER_ROUND
 
 
 def test_rpa_pipeline_pauses_and_does_not_publish_missing_analysis(

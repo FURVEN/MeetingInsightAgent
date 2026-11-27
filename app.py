@@ -19,6 +19,7 @@ from meeting_agent.integrations.notion import publish_report
 from meeting_agent.followup import Followup, task_followups
 from meeting_agent.errors import ConfigurationError, InputValidationError
 from meeting_agent.workflows.input_validation import MAX_FILE_BYTES
+from meeting_agent.dev_checklist import DONE_STATUSES
 from meeting_agent.renderer import render_rpa_task_section, rpa_overview_rows
 from meeting_agent.schemas import (
     AcceptedChange,
@@ -469,7 +470,13 @@ def _show_rpa_clarification_form(
 
     st.subheader("현업 확인 질문")
     score_col, round_col = st.columns(2)
-    score_col.metric("업무분석 완성도", f"{review.completeness_score}점")
+    batch = _rpa_batch(result)
+    checklists = [item for report in (batch.reports if batch else []) for item in report.dev_checklist]
+    if checklists:
+        done = sum(item.status in DONE_STATUSES for item in checklists)
+        score_col.metric("개발 준비도", f"{done}/{len(checklists)}", help="개발 착수 체크리스트 중 확인됨·해당 없음 항목 수 (전체 과제 합계)")
+    else:
+        score_col.metric("업무분석 완성도", f"{review.completeness_score}점")
     round_col.metric("추가 확인 단계", f"{result.clarification_round + 1}차")
     st.write(review.summary)
     st.caption(
