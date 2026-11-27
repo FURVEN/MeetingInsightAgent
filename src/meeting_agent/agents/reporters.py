@@ -1,6 +1,6 @@
 """Structured report, RPA analysis, review, and revision Agent definitions."""
 
-from agents import Agent
+from agents import Agent, AgentOutputSchema
 
 from meeting_agent.agents.runtime import model_settings_for
 from meeting_agent.prompts import (
@@ -34,12 +34,18 @@ process_steps.1.action, business_rules.1, exceptions.1 형식이다.
 번호는 1부터 시작하며 process_steps만 단계의 order 값을 쓴다. 모든 해당 항목을 인용하되 미정은 생략한다.
 source는 transcript 또는 제공된 보충 답변의 고유 키다. 다른 과제나 다른 답변을 인용하지 않는다.
 수정 시에도 최종 보고서에 맞는 전체 citations를 다시 반환한다."""
+    schema = AgentOutputSchema(output_type)
+    # Keep runtime Pydantic defaults out of the strict Responses API contract.
+    document = schema.json_schema()
+    for definition in (document, *document.get("$defs", {}).values()):
+        for field in definition.get("properties", {}).values():
+            field.pop("default", None)
     return Agent(
         name=name,
         instructions=instructions,
         model=model,
         model_settings=model_settings_for(model),
-        output_type=output_type,
+        output_type=schema,
     )
 
 

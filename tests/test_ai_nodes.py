@@ -100,3 +100,40 @@ def test_agents_sdk_runner_records_latency_and_usage(monkeypatch) -> None:
     assert len(runner.metrics) == 1
     assert runner.metrics[0].agent_name == "Metric Test Agent"
     assert runner.metrics[0].total_tokens == 150
+
+
+def test_report_request_schema_omits_defaults_but_keeps_fields_required():
+    from meeting_agent.agents.reporters import create_meeting_writer_agent, create_rpa_analyst_agent
+    for factory in (create_meeting_writer_agent, create_rpa_analyst_agent):
+        schema = factory("test").output_type.json_schema()
+        for obj in schema["$defs"].values():
+            fields = obj.get("properties", {})
+            assert all("default" not in field for field in fields.values())
+            assert set(fields) == set(obj.get("required", []))
+
+
+def test_writer_retries_malformed_output_once(classification, report):
+    from agents.exceptions import ModelBehaviorError
+    from meeting_agent.workflows.report_generation import generate_report
+
+    runner = FakeOpenAI("", [ModelBehaviorError("invalid output"), report])
+    state = {"transcript": "전사문 테스트", "classification": classification, "request_id": "test"}
+    assert generate_report(state, runner, "test")["report"] == report
+    assert len(runner.responses.calls) == 2
+
+
+def test_writer_reports_api_quota_without_echoing_response(classification):
+    import httpx
+    import pytest
+    from openai import RateLimitError
+    from meeting_agent.errors import ReportGenerationError
+    from meeting_agent.workflows.report_generation import generate_report
+
+    response = httpx.Response(429, request=httpx.Request("POST", "https://api.openai.com"))
+    error = RateLimitError("private detail", response=response, body={"code": "insufficient_quota"})
+    runner = FakeOpenAI("", [error])
+    state = {"transcript": "전사문 테스트", "classification": classification, "request_id": "trace-123"}
+    with pytest.raises(ReportGenerationError, match="할당량.*trace-123") as caught:
+        generate_report(state, runner, "test")
+    assert "private detail" not in str(caught.value)
+    assert len(runner.responses.calls) == 1
