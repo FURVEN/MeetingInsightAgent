@@ -416,7 +416,51 @@ class WorkflowState(TypedDict, total=False):
     status: PipelineStatus
 
 
+class InterviewSource(BaseModel):
+    label: str
+    start: int
+    end: int
+
+
+class InterviewChange(BaseModel):
+    task: str
+    kind: Literal["추가", "변경", "충돌", "답변 발견"]
+    previous_quote: str
+    summary: str
+    source_number: int = Field(ge=1)
+    quote: str
+    question_field: str
+
+
+class AcceptedChange(BaseModel):
+    change: InterviewChange
+    source_label: str
+
+
 class PipelineResult(BaseModel):
+    accepted_changes: list[AcceptedChange] = Field(default_factory=list)
+    imported_draft: bool = False
+
+    @property
+    def export_markdown(self) -> str:
+        base = self.report_markdown or ""
+        if not self.accepted_changes:
+            return base
+        lines = [base, "## 후속 인터뷰 반영 사항"]
+        for item in self.accepted_changes:
+            change = item.change
+            lines.append(f"- **{change.task} · {change.kind}** {change.summary} ({item.source_label})")
+        return "\n\n".join(lines)
+
+    interview_sources: list[InterviewSource] = Field(default_factory=list)
+
+    def transcript_source_label(self, quote: str) -> str:
+        text = self.transcript or ""
+        needle = " ".join(quote.split())
+        matches = [s.label for s in self.interview_sources
+                   if needle and needle in " ".join(text[s.start:s.end].split())]
+        return " / ".join(matches) or "전사문"
+
     request_id: str
     status: PipelineStatus
     report_template: ReportTemplate = ReportTemplate.MEETING

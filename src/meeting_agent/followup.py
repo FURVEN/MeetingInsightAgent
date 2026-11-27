@@ -24,7 +24,7 @@ def task_followups(result: PipelineResult, task_id: str) -> list[Followup]:
     for item in result.evidence:
         if item.citation and item.citation.task_id == task_id:
             c = item.citation
-            source = "전사문" if c.source == "transcript" else f"보충 답변 · {c.source}"
+            source = result.transcript_source_label(c.quote) if c.source == "transcript" else f"보충 답변 · {c.source}"
             rows.append(Followup("fact:" + c.field, "근거가 있는 내용", item.claim, source, (c.quote,)))
         elif not item.citation and item.group.startswith(task_id + " ·"):
             rows.append(Followup("gap:" + item.label, "근거 확인 필요", item.claim))
@@ -32,6 +32,10 @@ def task_followups(result: PipelineResult, task_id: str) -> list[Followup]:
         if key.startswith(task_id + "."):
             field, _, round_number = key[len(task_id) + 1:].rpartition(".round")
             rows.append(Followup("answer:" + key, "현업 답변", answer, f"{round_number}차 보충 답변 · {field}"))
+    for index, item in enumerate(result.accepted_changes):
+        if item.change.task in {task_id, segment.task_name}:
+            rows.append(Followup(f"update:{index}", item.change.kind, item.change.summary,
+                                 item.source_label, (item.change.quote,)))
     review = result.task_reviews.get(task_id)
     priority = {q.field for q in result.rpa_review.questions} if result.rpa_review else set()
     if review:

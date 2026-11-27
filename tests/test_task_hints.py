@@ -138,12 +138,16 @@ def test_revisited_task_merges_by_hint_and_excludes_unattributed_sources():
     assert UNCLEAR not in tasks[0].source_text
 
 
-def test_deferred_question_stays_visible_without_another_model_call(classification, rpa_report, approved_rpa_review):
+@pytest.mark.parametrize("answer", [None, "모름", "미정", " 현업 확인 필요. "])
+def test_deferred_question_stays_visible_without_another_model_call(classification, rpa_report, approved_rpa_review, answer):
     q = ClarificationQuestion(field="auth", question="인증 주체는 누구인가요?", reason="실행 계정 설계", priority="blocking")
     review = approved_rpa_review.model_copy(update={"questions": [q], "action": RpaReviewAction.ASK_USER})
     runner = FakeOpenAI(TEXT, [classification, batch(), rpa_report, rpa_report, review, approved_rpa_review])
     initial = service.run_transcript_agent(TEXT, agent_runner=runner, report_template=ReportTemplate.RPA_BUSINESS_ANALYSIS)
-    resumed = service.continue_rpa_analysis(initial, {}, deferred_fields=["T01.auth"], agent_runner=runner)
+    resumed = service.continue_rpa_analysis(initial, {"T01.auth": answer} if answer else {},
+                                            deferred_fields=[] if answer else ["T01.auth"], agent_runner=runner)
+    assert not resumed.answer_sources
+    assert resumed.clarification_round == initial.clarification_round
     assert len(runner.responses.calls) == 6
     assert resumed.notion_publish_blocked
     assert not resumed.rpa_review.questions

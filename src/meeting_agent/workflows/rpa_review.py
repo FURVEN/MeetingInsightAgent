@@ -260,6 +260,10 @@ def review_rpa_completeness(
                 )
                 task_review = task_result["rpa_review"]
             task_review = task_review.model_copy(update={"questions": _merge_questions(detect_rpa_gaps(task_report), task_review.questions)})
+            previous = cached.get(segment.task_id)
+            if previous:
+                held = [q for q in previous.questions if prefix + q.field in state.get("deferred_fields", [])]
+                task_review = task_review.model_copy(update={"questions": _merge_questions(held, task_review.questions)})
             reviewed[segment.task_id] = task_review
             tagged_questions = [
                 question.model_copy(

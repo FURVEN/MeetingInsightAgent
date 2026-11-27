@@ -103,7 +103,7 @@ def report_input(transcript: str, classification: MeetingClassification) -> str:
     return f"""회의 유형: {classification.meeting_type.value}
 분류 근거: {classification.reason}
 
-다음 전사문을 근거로 회의록을 작성하세요.
+다음 전사문을 근거로 회의록을 작성하세요. 날짜별 자료가 있으면 변경된 결정과 미해결 충돌을 구분하고, 명시적인 변경 없이 나중 발언을 확정하지 마세요.
 
 <transcript>
 {transcript}
@@ -116,7 +116,7 @@ def rpa_task_segmentation_input(transcript: str, max_tasks: int, hints: list[str
 참고 과제명(사용자 입력 데이터): {json.dumps(hints or [], ensure_ascii=False)}
 이름은 단서일 뿐이다. 입력 순서와 무관하게 실제 논의된 업무만 분리한다. 별칭은 목적·입출력·단계로
 대조하고 일치하면 matched_hint에 입력명을 그대로 쓴다. 목록 밖 과제도 포함한다.
-같은 과제가 다시 등장하면 한 과제에 모은다. source_excerpts에는 해당 과제의 원문을
+여러 날짜의 인터뷰에서도 같은 과제가 다시 등장하면 한 과제에 모은다. 날짜별 변경과 충돌을 구분하고, 날짜가 없는 자료의 시점은 추측하지 않는다. source_excerpts에는 해당 과제의 원문을
 등장순으로 정확히 복사한다. 귀속이 불명확한 발언은 ambiguous_excerpts에만 원문으로 남긴다.
 
 분리 기준:

@@ -322,7 +322,19 @@ def continue_rpa_analysis(
 
         batch = previous_result.rpa_task_batch
         report = previous_result.report
-        changed = {k.partition(".")[0] for k, v in answers.items() if v.strip()}
+        deferred = set(previous_result.deferred_fields) | set(deferred_fields or [])
+        confirmed = {}
+        for field, raw_answer in answers.items():
+            answer = raw_answer.strip()
+            if not answer:
+                continue
+            if answer.rstrip(".!?").strip() in {"모름", "모르겠습니다", "미정", "알 수 없음", "확인 필요", "현업 확인 필요"}:
+                deferred.add(field)
+            else:
+                confirmed[field] = answer
+                deferred.discard(field)
+        answers = confirmed
+        changed = {field.partition(".")[0] for field in answers}
         if assignments:
             if not batch or not isinstance(report, RpaBusinessAnalysisBatch):
                 raise ConfigurationError("분류할 과제 목록이 없습니다.")
@@ -361,10 +373,10 @@ def continue_rpa_analysis(
             "transcript": previous_result.transcript,
             "classification": previous_result.classification,
             "report": report,
-            "task_reviews": {k: v for k, v in previous_result.task_reviews.items() if k not in changed},
+            "task_reviews": previous_result.task_reviews.copy(),
             "task_name_hints": previous_result.task_name_hints,
             "changed_tasks": sorted(changed),
-            "deferred_fields": list(dict.fromkeys([*previous_result.deferred_fields, *(deferred_fields or [])])),
+            "deferred_fields": sorted(deferred),
             "rpa_review": previous_result.rpa_review,
             "rpa_task_batch": batch,
             "clarification_answers": answers,
@@ -386,7 +398,9 @@ def continue_rpa_analysis(
         }
         final_state = workflow.run(continuation_state)
         _attach_agent_metrics(final_state, agent_runner)
-        return _result_from_state(request_id, final_state)
+        return _result_from_state(request_id, final_state).model_copy(
+            update={"interview_sources": previous_result.interview_sources, "accepted_changes": previous_result.accepted_changes}
+        )
     except MeetingAgentError as exc:
         logger.warning(
             "request_id=%s known_resume_error=%s", request_id, type(exc).__name__
@@ -429,7 +443,7 @@ def force_publish_to_notion(
             )
 
         url = publish_report(
-            previous_result.report_markdown,
+            previous_result.export_markdown,
             settings,
             client=notion_client,
         )

@@ -8,6 +8,10 @@ from pathlib import Path
 from uuid import uuid4
 
 import streamlit as st
+from openai import OpenAI
+
+from meeting_agent.workfile_ui import show_restore, show_continuation
+from meeting_agent.interview_bundle import prepare_interviews
 
 from meeting_agent.config import CHAT_MODELS, Settings
 from meeting_agent.errors import PublishError
@@ -233,7 +237,14 @@ def _show_result(result: PipelineResult, settings: Settings) -> None:
         report_tab, transcript_tab, metadata_tab = st.tabs(labels)
     with report_tab:
         if result.report_markdown:
-            st.markdown(result.report_markdown)
+            if result.imported_draft:
+                st.caption("이전 분석 초안에서 가져온 문서")
+            st.markdown(result.export_markdown)
+            for item in result.accepted_changes:
+                with st.expander(f"{item.change.task} · {item.change.kind} 근거"):
+                    if item.change.previous_quote:
+                        st.text("이전 초안 · " + item.change.previous_quote)
+                    st.text(item.source_label + " · " + item.change.quote)
             for group in dict.fromkeys(item.group for item in result.evidence):
                 rows = [item for item in result.evidence if item.group == group]
                 missing = [item.label for item in rows if item.citation is None]
@@ -244,7 +255,7 @@ def _show_result(result: PipelineResult, settings: Settings) -> None:
                         st.text(f"{item.label} · {item.claim}")
                         if item.citation:
                             source = item.citation.source
-                            st.caption("전사문" if source == "transcript" else f"보충 답변 · {source}")
+                            st.caption(result.transcript_source_label(item.citation.quote) if source == "transcript" else f"보충 답변 · {source}")
                             st.text(item.citation.quote)
                         else:
                             st.caption("근거 확인 필요")
@@ -263,7 +274,7 @@ def _show_result(result: PipelineResult, settings: Settings) -> None:
                     filename = f"{safe_title}.md"
             st.download_button(
                 "Markdown 다운로드",
-                data=result.report_markdown,
+                data=result.export_markdown,
                 file_name=filename,
                 mime="text/markdown",
                 use_container_width=True,
@@ -272,7 +283,7 @@ def _show_result(result: PipelineResult, settings: Settings) -> None:
             st.info("표시할 회의록이 없습니다.")
 
         if result.report_markdown:
-            _notion_export(result, settings, result.report_markdown, followup=False)
+            _notion_export(result, settings, result.export_markdown, followup=False)
 
     with transcript_tab:
         st.text_area(
@@ -500,6 +511,7 @@ def main() -> None:
             ),
         )
 
+    show_restore()
     st.subheader("결과 양식")
     selected_template_label = st.selectbox(
         "생성할 문서 양식",
@@ -521,7 +533,7 @@ def main() -> None:
     st.subheader("입력 자료")
     input_method = st.radio(
         "입력 방식",
-        options=["음성 파일", "전사문 파일", "직접 붙여넣기"],
+        options=["음성 파일", "전사문 파일", "직접 붙여넣기", "여러 인터뷰 취합"],
         horizontal=True,
         help="전사문을 사용하면 음성 전사 단계를 건너뛰어 더 빠르게 분석합니다.",
     )
@@ -549,6 +561,13 @@ def main() -> None:
         )
         can_analyze = transcript_file is not None
         st.caption("음성 전사 비용 없이 업로드한 텍스트부터 바로 분석합니다.")
+    elif input_method == "여러 인터뷰 취합":
+        uploads = st.file_uploader("인터뷰 자료", accept_multiple_files=True,
+                                   type=["mp3", "wav", "m4a", "mp4", "webm", "txt", "md"],
+                                   help="음성과 전사문을 함께 선택하세요. 음성 파일만 전사합니다.")
+        dates = [st.date_input(f"{i}. {f.name} · 인터뷰 날짜 (선택)", value=None,
+                               key=f"interview-date-{f.file_id}") for i, f in enumerate(uploads, 1)]
+        can_analyze = bool(uploads)
     else:
         transcript_text = st.text_area(
             "전사문 붙여넣기",
@@ -600,7 +619,15 @@ def main() -> None:
                         settings=notion_settings,
                     )
                 else:
-                    if input_method == "전사문 파일" and transcript_file is not None:
+                    sources = []
+                    if input_method == "여러 인터뷰 취합":
+                        provided_transcript, sources = prepare_interviews(
+                            [(f.name, day, f.getvalue()) for f, day in zip(uploads, dates, strict=True)],
+                            OpenAI(api_key=settings.resolve_openai_api_key(api_key or None)),
+                            settings.resolve_transcribe_model(transcribe_model),
+                            settings.min_transcript_length, status_box.write,
+                        )
+                    elif input_method == "전사문 파일" and transcript_file is not None:
                         provided_transcript = decode_transcript_file(
                             transcript_file.getvalue(), transcript_file.name
                         )
@@ -616,6 +643,7 @@ def main() -> None:
                         task_name_hints=task_name_hints,
                         settings=notion_settings,
                     )
+                    result.interview_sources = sources
                 st.session_state.pipeline_result = result
                 final_state = (
                     "complete" if result.status != PipelineStatus.FAILED else "error"
@@ -653,6 +681,7 @@ def main() -> None:
         st.subheader("분석 결과")
         st.info("분석 결과는 앱에 자동 저장되지 않습니다. 세션이 끝나거나 새 분석으로 결과를 교체하기 전에 .md 파일로 다운로드하거나 Notion에 저장하세요.")
         _show_result(result, notion_settings)
+        show_continuation(result, settings, api_key, chat_model, transcribe_model)
 
         apply_answers, proceed_unknowns, answers = _show_rpa_clarification_form(result)
         assignments = {}
