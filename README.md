@@ -2,6 +2,14 @@
 
 회의 음성 또는 기존 전사문을 받아 회의록과 RPA 업무분석서를 생성하는 OpenAI Agents SDK 기반 PoC다.
 
+## 바로 써보기
+
+브라우저에서 설치 없이 인터뷰 전사문을 분석해 보세요. [Streamlit 앱 열기](https://meetinginsightagent.streamlit.app/)
+
+1. 아래 샘플 전사문의 내용을 복사하세요. [두 과제가 담긴 RPA 인터뷰 샘플](samples/sample_multi_rpa_transcript.txt)
+2. 앱에서 **RPA 업무분석 → 직접 붙여넣기**를 선택하고 전사문을 붙여넣으세요. API 키 입력을 요청하면 사이드바의 **API 설정**에 OpenAI API 키를 입력하세요.
+3. **분석 시작**을 누르면 거래내역 다운로드와 대사 업무의 결과를 과제별로 볼 수 있습니다. 결과를 보관하려면 세션을 닫기 전에 Markdown으로 다운로드하거나 Notion에 저장하세요.
+
 ## 주요 기능
 
 - 음성 파일 업로드 및 OpenAI STT 전사
