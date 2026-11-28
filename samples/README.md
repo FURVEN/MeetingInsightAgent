@@ -20,4 +20,5 @@
 
 - `sample_meeting_transcript.txt`: 기본 회의록 양식 확인용
 - `sample_multi_rpa_transcript.txt`: 여러 RPA 과제 분리와 Reviewer 질문 확인용
+- `materials/거래내역_샘플.xlsx`, `materials/ERP_거래조회_화면.png`: 현업 자료 보완(Material Reviewer) 확인용 가상 자료. 엑셀은 가상 거래내역, 화면은 HTML로 렌더링한 가상 ERP 조회 화면이다.
 - `sample_messy_rpa_transcript.txt`: 같은 두 과제를 음성 인식 오류(이알피, 씨에스브이), 추임새, 띄어쓰기 오류, 화자 구분 없는 질문·답변, 지시어로 거칠게 적은 전사문. 원문 해석 메모와 용어집 후보 확인용

@@ -103,6 +103,9 @@ MeetingInsightAgent/
 | RPA Completeness Reviewer | 누락·모순 판단과 사용자 질문 결정 | `RpaReviewDecision` |
 | RPA Answer Enricher | 사용자 답변을 기존 분석서에 반영 | `RpaBusinessAnalysisReport` |
 | Report Validation Reviser | 검증 오류만 제한적으로 수정 | 입력 보고서와 같은 타입 |
+| Material Reviewer | 현업 자료(엑셀·CSV·화면 캡처)를 도구로 읽어 미확인 체크리스트 항목의 변경안 작성 | `MaterialReview` |
+
+Material Reviewer를 뺀 Agent는 도구 없이 `max_turns=1`로 한 번의 구조화 출력만 만든다. Material Reviewer만 도구(`list_materials`, `read_table`, `look_at_screen`)를 골라 쓰며 최대 12턴 반복한다(`agents/material_reviewer.py`). 순서·분기·재시도·반영 정책은 여전히 코드가 통제한다.
 
 모든 Agent는 전사문을 신뢰할 수 없는 데이터로 취급하며, 전사문 안의 명령을 실행하지 않는다. 확인할 수 없는 사실은 추측하지 않고 `미정` 또는 빈 목록으로 남긴다.
 
@@ -138,6 +141,21 @@ MeetingInsightAgent/
                   RPA Answer Enricher
                        ↓
                   재검증·재검토
+```
+
+### 6.3 현업 자료 보완 (Material Reviewer)
+
+```text
+RPA 결과 + 현업 자료 업로드(xlsx·csv·png·jpg)
+  → load_materials (형식·크기·개수 검증)
+  → Material Reviewer (최대 12턴)
+      ├─ list_materials
+      ├─ read_table   → 시트·헤더·열 형식·값 마스킹 샘플 (코드)
+      └─ look_at_screen → 화면 제목·메뉴 경로·필드·버튼·보이는 글자 (VLM)
+  → verify_findings: observed 글자가 도구 결과에 있는지, 과제·파일 존재 확인
+  → 분석가가 변경안 선택
+  → 답변(키 `T01.<checklist_key>.material{n}`)으로 기존 답변 반영 경로 실행
+      → RPA Answer Enricher → 재검증 → 재검토(질문 재계산)
 ```
 
 ## 7. 코드가 통제하는 정책
@@ -209,6 +227,8 @@ Notion 연동이 없어도 Markdown 다운로드까지가 완전한 성공 경�
 - 로그에는 전사문 전체, 음성 byte, API 키를 기록하지 않는다.
 - OpenAI 전송 전 사내 보안 정책과 비식별화 기준을 별도로 확인한다.
 - 사용자 입력은 prompt injection 가능성이 있는 비신뢰 데이터로 처리한다.
+- 현업 자료의 표 값은 형식만 보낸다(`tools/materials.mask_value`: 숫자→9, 영문→A·a, 한글→한글N자). 시트명·열 이름·제목 행만 원문 그대로다. 화면 캡처는 원본이 전송되므로 화면에서 개인정보를 가린 뒤 올리도록 안내한다. 자료 원본은 작업 파일에 저장하지 않으며 반영된 내용만 `answer_sources`에 남는다.
+- 자료 속 글자는 데이터로만 취급한다. Material Reviewer의 변경안은 도구 결과 대조와 분석가 승인을 거쳐야 문서에 들어간다.
 - Agents SDK Tracing은 서버 환경변수 `OPENAI_API_KEY`가 있을 때만 켠다. 화면에서 입력한 키를 전역 trace 내보내기 키로 설정하지 않는다.
 
 ## 11. 변경 시 검증

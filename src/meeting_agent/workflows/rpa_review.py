@@ -291,7 +291,7 @@ def review_rpa_completeness(
                 )
                 for question in task_review.questions
                 if prefix + question.field not in state.get("deferred_fields", [])
-                and not any(k.startswith(prefix + question.field + ".round") for k in state.get("answer_sources", {}))
+                and not any(k.startswith(prefix + question.field + ".") for k in state.get("answer_sources", {}))
             ]
             tagged_review = task_review.model_copy(
                 update={

@@ -11,6 +11,7 @@ import streamlit as st
 from openai import OpenAI
 
 from meeting_agent.workfile_ui import show_restore, show_continuation
+from meeting_agent.material_ui import show_material_review
 from meeting_agent.interview_bundle import prepare_interviews
 
 from meeting_agent.config import CHAT_MODELS, Settings
@@ -53,7 +54,7 @@ STEP_LABELS = {
     "rpa_reviewed": "RPA 누락사항 검토 완료",
     "awaiting_user_input": "사용자 추가 답변 대기",
     "rpa_resume_started": "RPA 분석 이어서 실행",
-    "rpa_answers_applied": "추가 답변 반영 완료",
+    "rpa_answers_applied": "추가 답변·자료 반영 완료",
     "rpa_revision_requested": "Reviewer 자동 수정 요청",
     "rpa_review_accepted_with_warning": "미확인 항목을 경고로 전환",
     "report_rendered": "Markdown 생성 완료",
@@ -871,6 +872,7 @@ def main() -> None:
         if succeeded:
             _show_result_tabs(result, notion_settings)
             _show_glossary(result)
+            show_material_review(result, notion_settings, api_key, chat_model, STEP_LABELS)
         show_continuation(result, settings, api_key, chat_model, transcribe_model)
         deferred = st.session_state.get("defer-" + result.request_id, [])
         if apply_answers or proceed_unknowns or (apply_assignment and assignments):

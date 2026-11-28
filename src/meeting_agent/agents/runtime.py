@@ -6,7 +6,7 @@ import os
 from time import perf_counter
 from typing import Protocol, TypeVar, cast
 
-from agents import Agent, ModelSettings, RunConfig, Runner
+from agents import Agent, ModelSettings, RunConfig, RunHooks, Runner
 from agents.models.openai_provider import OpenAIProvider
 from openai.types.shared.reasoning import Reasoning
 from openai.types.shared.reasoning_effort import ReasoningEffort
@@ -55,6 +55,9 @@ class AgentRunner(Protocol):
         agent: Agent[None],
         prompt: str,
         output_type: type[StructuredOutput],
+        *,
+        max_turns: int = 1,
+        hooks: RunHooks | None = None,
     ) -> StructuredOutput: ...
 
 
@@ -90,12 +93,18 @@ class OpenAIAgentRunner:
         agent: Agent[None],
         prompt: str,
         output_type: type[StructuredOutput],
+        *,
+        max_turns: int = 1,
+        hooks: RunHooks | None = None,
     ) -> StructuredOutput:
+        """Single-turn structured output by default; tool-using agents pass a larger ``max_turns``."""
+
         started = perf_counter()
         result = Runner.run_sync(
             agent,
             prompt,
-            max_turns=1,
+            max_turns=max_turns,
+            hooks=hooks,
             run_config=self._run_config,
         )
         duration_ms = round((perf_counter() - started) * 1000)

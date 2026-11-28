@@ -380,6 +380,38 @@ class RpaReviewDecision(BaseModel):
         return value
 
 
+class MaterialFinding(BaseModel):
+    """One checklist gap the material review agent could fill from a business-provided file."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    task_id: str
+    checklist_key: DevChecklistKey
+    status: Literal["확인됨", "일부 확인"]
+    detail: str = Field(description="자료에서 확인한 개발 정보")
+    missing: str = Field(description="자료로도 남는 확인 사항. 없으면 빈 문자열")
+    source_file: str
+    location: str = Field(description="시트·열 또는 화면 영역")
+    observed: list[str] = Field(description="도구 결과에 그대로 나온 열 이름·화면 글자")
+
+
+class MaterialReview(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    findings: list[MaterialFinding]
+    notes: list[str] = Field(description="자료로 확인하지 못한 점, 기존 내용과의 충돌")
+
+
+class MaterialReviewResult(BaseModel):
+    """What the material reviewer proposes; nothing is applied until the analyst approves."""
+
+    findings: list[MaterialFinding] = Field(default_factory=list)
+    notes: list[str] = Field(default_factory=list)
+    rejected: int = 0
+    agent_metrics: list[AgentCallMetric] = Field(default_factory=list)
+    errors: list[str] = Field(default_factory=list)
+
+
 GeneratedReport: TypeAlias = (
     MeetingReport | RpaBusinessAnalysisReport | RpaBusinessAnalysisBatch
 )

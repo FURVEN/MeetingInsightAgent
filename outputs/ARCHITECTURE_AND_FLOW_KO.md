@@ -89,8 +89,9 @@ flowchart TD
 | RPA Completeness Reviewer | 누락·모순·질문 판단 | 결정적 누락 규칙 병합, 전체 질문 최대 5개 | `RpaReviewDecision` |
 | RPA Answer Enricher | 사용자 답변 반영 | 기존 전사문 재사용, 라운드 상한 | 수정된 RPA 보고서 |
 | Report Validation Reviser | 검증 오류 수정 | 수정 횟수 상한, 전체 재검증 | 입력 보고서와 같은 타입 |
+| Material Reviewer | 현업 자료로 미확인 항목 보완 | 도구 3종, 최대 12턴, 도구 결과 대조, 분석가 승인 | `MaterialReview` |
 
-각 Agent 호출은 한 번의 구조화 출력만 요구하며 `max_turns=1`로 실행한다. Agent 호출
+Material Reviewer를 뺀 Agent 호출은 한 번의 구조화 출력만 요구하며 `max_turns=1`로 실행한다. Material Reviewer는 어떤 자료를 어떤 순서로 볼지 스스로 정하는 유일한 도구 사용 Agent이고, 턴마다 진행 상황을 화면에 보여준다. Agent 호출
 시간과 입력·출력 토큰은 `PipelineResult.agent_metrics`에 복사한다.
 
 ## 5. 공통 입력·분석 흐름
@@ -243,7 +244,7 @@ stateDiagram-v2
 ## 12. 현재 의도적으로 지원하지 않는 구조
 
 - LangGraph graph/state runtime
-- Agent 간 handoff 또는 Agent-as-tool
+- Agent 간 handoff 또는 Agent-as-tool (도구를 쓰는 Agent는 Material Reviewer 하나뿐이며, 그 도구는 다른 Agent가 아니라 결정적 함수와 VLM 호출이다)
 - RPA 과제 병렬 실행
 - 사용자 계정·실행 이력 데이터베이스
 - Notion 기존 페이지 검색·중복 탐지·update

@@ -55,17 +55,21 @@ class FakeOpenAI:
         self.responses = FakeResponses(responses)
         self.audio = SimpleNamespace(transcriptions=FakeTranscriptions(transcript))
 
-    def run(self, agent, prompt: str, output_type):
+    def run(self, agent, prompt: str, output_type, *, max_turns: int = 1, hooks=None):
         """Implement the same narrow contract as the production AgentRunner."""
 
         response = self.responses.parse(
             agent_name=agent.name,
+            max_turns=max_turns,
+            tool_names=[tool.name for tool in getattr(agent, "tools", [])],
             model=agent.model,
             reasoning_effort=getattr(agent.model_settings.reasoning, "effort", None),
             prompt=prompt,
             output_type=output_type,
         )
         value = response.output_parsed
+        if callable(value) and not isinstance(value, type):
+            value = value(agent)  # a scripted agent turn, e.g. one that calls the agent's tools
         if issubclass(output_type, CitedReport) and isinstance(value, (MeetingReport, RpaBusinessAnalysisReport)):
             source = re.search(r"<(?:task_)?transcript>\s*(.*?)\s*</(?:task_)?transcript>", prompt, re.S)[1]
             task = re.search(r"과제 ID: (T\d+)", prompt)

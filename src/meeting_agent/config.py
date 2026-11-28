@@ -61,6 +61,8 @@ class Settings(BaseSettings):
     openai_api_key: SecretStr | None = None
     openai_chat_model: str = CHAT_MODELS[0]
     openai_transcribe_model: str = "gpt-transcribe"
+    # Model that reads screen captures for the material reviewer; empty uses the analysis model.
+    openai_vision_model: str = ""
 
     enable_notion_publish: bool = False
     notion_token: SecretStr | None = None
@@ -92,6 +94,9 @@ class Settings(BaseSettings):
         if not value:
             raise ConfigurationError("텍스트 분석 모델 이름을 입력해 주세요.")
         return value
+
+    def resolve_vision_model(self, chat_model: str) -> str:
+        return self.openai_vision_model.strip() or chat_model
 
     def resolve_transcribe_model(self, override: str | None = None) -> str:
         value = (override or self.openai_transcribe_model).strip()

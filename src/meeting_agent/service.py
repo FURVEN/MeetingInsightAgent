@@ -10,10 +10,13 @@ from openai import OpenAI
 
 from meeting_agent.agents.runtime import AgentRunner, OpenAIAgentRunner
 from meeting_agent.config import Settings
-from meeting_agent.errors import ConfigurationError, MeetingAgentError
+from meeting_agent.errors import ConfigurationError, MeetingAgentError, openai_failure_reason
 from meeting_agent.integrations.notion import publish_report
+from meeting_agent.agents.material_reviewer import openai_screen_reader
 from meeting_agent.schemas import (
     InputMode,
+    MaterialFinding,
+    MaterialReviewResult,
     WorkflowState,
     PipelineResult,
     PipelineStatus,
@@ -21,7 +24,9 @@ from meeting_agent.schemas import (
     RpaBusinessAnalysisBatch,
     RpaBusinessAnalysisReport,
 )
+from meeting_agent.tools.materials import load_materials
 from meeting_agent.workflows import MeetingWorkflow
+from meeting_agent.workflows.material_review import findings_to_answers, review_materials
 
 
 logger = logging.getLogger(__name__)
@@ -290,6 +295,7 @@ def continue_rpa_analysis(
     proceed_with_unknowns: bool = False,
     assignments: dict[str, str] | None = None,
     deferred_fields: list[str] | None = None,
+    from_materials: bool = False,
     progress_callback: Callable[[str], None] | None = None,
     api_key: str | None = None,
     chat_model: str | None = None,
@@ -302,7 +308,7 @@ def continue_rpa_analysis(
     request_id = previous_result.request_id
     app_settings = settings or Settings()
     try:
-        if previous_result.status != PipelineStatus.NEEDS_INPUT and not assignments:
+        if previous_result.status != PipelineStatus.NEEDS_INPUT and not assignments and not from_materials:
             raise ConfigurationError(
                 "추가 답변을 기다리는 RPA 분석만 이어서 실행할 수 있습니다."
             )
@@ -357,9 +363,12 @@ def continue_rpa_analysis(
                 segments.append(segment)
             batch = batch.model_copy(update={"tasks": segments, "ambiguous_excerpts": [q for q in batch.ambiguous_excerpts if q not in assignments]})
             report = report.model_copy(update={"task_segments": segments})
-        next_round = previous_result.clarification_round + (1 if answers or proceed_with_unknowns else 0)
+        next_round = previous_result.clarification_round + (1 if (answers or proceed_with_unknowns) and not from_materials else 0)
         if proceed_with_unknowns:
             next_round = app_settings.max_clarification_rounds
+        # Material answers do not use up a clarification round and are labelled by origin.
+        used = sum(".material" in key for key in previous_result.answer_sources)
+        suffix = f"material{used + 1}" if from_materials else f"round{next_round}"
 
         workflow = MeetingWorkflow(
             app_settings,
@@ -389,7 +398,7 @@ def continue_rpa_analysis(
             "citations": previous_result.citations,
             "answer_sources": {
                 **previous_result.answer_sources,
-                **{f"{key}.round{next_round}": value for key, value in answers.items() if value.strip()},
+                **{f"{key}.{suffix}": value for key, value in answers.items() if value.strip()},
             },
             "clarification_round": next_round,
             "resume_rpa_review": True,
@@ -486,3 +495,54 @@ def force_publish_to_notion(
                 ]
             }
         )
+
+
+def review_materials_for(
+    previous_result: PipelineResult,
+    files: list[tuple[str, bytes]],
+    *,
+    progress_callback: Callable[[str], None] | None = None,
+    api_key: str | None = None,
+    chat_model: str | None = None,
+    settings: Settings | None = None,
+    agent_runner: AgentRunner | None = None,
+    vision_client: object | None = None,
+) -> MaterialReviewResult:
+    """Let the material reviewer read business files and propose checklist updates.
+
+    Proposals are returned for the analyst to approve; nothing is applied here.
+    """
+
+    app_settings = settings or Settings()
+    request_id = previous_result.request_id
+    try:
+        materials = load_materials(files)
+        model = app_settings.resolve_chat_model(chat_model)
+        runner, client = _resolve_audio_runtimes(app_settings, api_key, agent_runner, vision_client)
+        vision_metrics: list = []
+        read_screen = openai_screen_reader(client, app_settings.resolve_vision_model(model), vision_metrics)
+        findings, notes, rejected = review_materials(
+            previous_result, materials, runner, read_screen, model, progress_callback
+        )
+        metrics = [*getattr(runner, "metrics", []), *vision_metrics]
+        return MaterialReviewResult(findings=findings, notes=notes, rejected=rejected,
+                                    agent_metrics=metrics if isinstance(metrics, list) else [])
+    except MeetingAgentError as exc:
+        logger.warning("request_id=%s material_review_error=%s", request_id, type(exc).__name__)
+        return MaterialReviewResult(errors=[str(exc)])
+    except Exception as exc:
+        logger.warning("request_id=%s unexpected_material_review_error=%s", request_id, type(exc).__name__)
+        reason = openai_failure_reason(exc, chat_model or app_settings.openai_chat_model)
+        return MaterialReviewResult(errors=[f"{reason or '자료 검토 중 오류가 발생했습니다.'} 요청 ID: {request_id}"])
+
+
+def apply_material_findings(
+    previous_result: PipelineResult,
+    findings: list[MaterialFinding],
+    **kwargs,
+) -> PipelineResult:
+    """Apply approved findings through the same enrich-and-review path as analyst answers."""
+
+    if not findings:
+        return previous_result.model_copy(update={"errors": ["반영할 자료 확인 내용을 선택하세요."]})
+    return continue_rpa_analysis(previous_result, findings_to_answers(findings), from_materials=True, **kwargs)

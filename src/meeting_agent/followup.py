@@ -34,8 +34,13 @@ def task_followups(result: PipelineResult, task_id: str) -> list[Followup]:
             rows.append(Followup("gap:" + item.label, "근거 확인 필요", item.claim))
     for key, answer in result.answer_sources.items():
         if key.startswith(task_id + "."):
-            field, _, round_number = key[len(task_id) + 1:].rpartition(".round")
-            rows.append(Followup("answer:" + key, "현업 답변", answer, f"{round_number}차 보충 답변 · {field}"))
+            field, _, origin = key[len(task_id) + 1:].rpartition(".")
+            topic = CHECKLIST_BY_KEY[field].label if field in CHECKLIST_BY_KEY else ""
+            if origin.startswith("material"):
+                rows.append(Followup("answer:" + key, "자료 확인", answer, f"현업 자료 · {topic or field}", topic=topic))
+            else:
+                round_number = origin.removeprefix("round")
+                rows.append(Followup("answer:" + key, "현업 답변", answer, f"{round_number}차 보충 답변 · {field}", topic=topic))
     for index, item in enumerate(result.accepted_changes):
         if item.change.task in {task_id, segment.task_name}:
             rows.append(Followup(f"update:{index}", item.change.kind, item.change.summary,
@@ -45,7 +50,7 @@ def task_followups(result: PipelineResult, task_id: str) -> list[Followup]:
     if review:
         for q in review.questions:
             field = task_id + "." + q.field
-            if any(k.startswith(field + ".round") for k in result.answer_sources):
+            if any(k.startswith(field + ".") for k in result.answer_sources):
                 continue
             label = "우선 질문" if field in priority and field not in result.deferred_fields else "현업 확인 필요"
             topic = (CHECKLIST_BY_KEY[q.field].label if q.field in CHECKLIST_BY_KEY
