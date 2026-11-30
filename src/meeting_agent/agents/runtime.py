@@ -20,12 +20,13 @@ StructuredOutput = TypeVar("StructuredOutput", bound=BaseModel)
 
 # Lowest reasoning effort each model accepts, keeping the PoC on its fast baseline.
 # Checked against the Responses API on 2026-11-27: gpt-6.1-sol rejects "none" and
-# "minimal" with HTTP 400 (supported: low/medium/high/xhigh/max), while gpt-6-sol and
-# gpt-5.6-sol accept "none". Without an explicit effort both 6.x models default to
-# "medium". Keys match the exact ID or a "-" suffixed variant (e.g. dated snapshots).
+# "minimal" with HTTP 400 (supported: low/medium/high/xhigh/max) and defaults to
+# "medium"; gpt-5.6-sol accepts "none". None marks a selectable model whose supported
+# efforts are not verified yet: no effort is sent, so it runs at the API default rather
+# than risk an HTTP 400 on every call. Keys match the exact ID or a "-" suffixed variant.
 FAST_REASONING_EFFORTS: dict[str, ReasoningEffort] = {
+    "gpt-5.4": None,  # pending verification against the API
     "gpt-6.1-sol": "low",
-    "gpt-6-sol": "none",
     "gpt-5.6": "none",
 }
 

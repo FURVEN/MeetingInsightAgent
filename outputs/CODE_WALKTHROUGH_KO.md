@@ -220,15 +220,16 @@ self._run_config = RunConfig(
 ### 3.4 `model_settings_for` (`runtime.py:19`)
 
 ```python
-FAST_REASONING_EFFORTS = {"gpt-6.1-sol": "low", "gpt-6-sol": "none", "gpt-5.6": "none"}
+FAST_REASONING_EFFORTS = {"gpt-5.4": None, "gpt-6.1-sol": "low", "gpt-5.6": "none"}
 ```
 
 이 작업은 구조화 추출이라 깊은 추론이 필요 없어서, 모델마다 지원하는 가장 낮은 effort로 고정한다. 빠르고 싸다. PoC 기준값이다.
 
-- 지정하지 않으면 `gpt-6.1-sol`·`gpt-6-sol` 모두 `medium`으로 동작한다.
+- 지정하지 않으면 `gpt-6.1-sol`은 `medium`으로 동작한다.
+- 값이 `None`인 `gpt-5.4`는 선택할 수 있지만 지원 effort를 아직 API로 확인하지 않은 모델이다. 지원하지 않는 값을 보내 모든 호출이 400으로 실패하지 않도록 effort를 보내지 않는다.
 - `gpt-6.1-sol`은 `none`·`minimal`을 HTTP 400으로 거부하므로 `low`를 쓴다(2026-11-27 API 확인).
 - 표에 없는 모델은 reasoning 값을 보내지 않고 API 기본값에 맡긴다. 지원 여부를 확인하지 않은 값을 보내 400이 나는 것을 막기 위해서다.
-- 화면 선택 모델(`CHAT_MODELS`)을 추가할 때는 이 표에도 항목을 넣어야 하며, `tests/test_ai_nodes.py`가 이를 검사한다.
+- 화면 선택 모델(`CHAT_MODELS`)을 추가할 때는 이 표에도 항목(검증된 값 또는 검증 대기 `None`)을 넣어야 하며, `tests/test_ai_nodes.py`가 이를 검사한다.
 
 ### 3.5 Agent = 프롬프트 + 출력 스키마 (`agents/reporters.py:23`)
 
@@ -1267,7 +1268,7 @@ app.py: 질문 폼 표시 (answers["T01.systems"] = "SAP, Outlook")
 | 환경변수 | 기본 | 의미 |
 |---|---|---|
 | `OPENAI_API_KEY` | — | 화면 입력으로 대체 가능 |
-| `OPENAI_CHAT_MODEL` | `gpt-6.1-sol` | 분석 모델 |
+| `OPENAI_CHAT_MODEL` | `gpt-5.4` | 분석 모델 |
 | `OPENAI_TRANSCRIBE_MODEL` | `gpt-transcribe` | 전사 모델 |
 | `OPENAI_TIMEOUT_SECONDS` | 120 | 호출 타임아웃 (10~600) |
 | `MAX_REPORT_RETRIES` | 1 | 자동 수정 횟수 (0~3) |

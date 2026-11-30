@@ -82,15 +82,15 @@ def test_tracing_runs_only_when_sdk_can_export(monkeypatch, env_key, disabled) -
 
 
 def test_latest_gpt_model_is_the_default() -> None:
-    assert Settings(_env_file=None).openai_chat_model == "gpt-6.1-sol"
+    assert Settings(_env_file=None).openai_chat_model == "gpt-5.4"
+    assert CHAT_MODELS == ("gpt-5.4", "gpt-6.1-sol")
 
 
 @pytest.mark.parametrize(
     ("model", "effort"),
     [
         ("gpt-6.1-sol", "low"),  # rejects "none"/"minimal" with HTTP 400
-        ("gpt-6-sol", "none"),
-        (" GPT-6-SOL ", "none"),
+        (" GPT-6.1-SOL ", "low"),
         ("gpt-5.6-sol", "none"),
     ],
 )
@@ -98,18 +98,21 @@ def test_known_models_use_fastest_supported_reasoning_effort(model, effort) -> N
     assert model_settings_for(model).reasoning.effort == effort
 
 
-@pytest.mark.parametrize("model", ["gpt-5.4-nano", "gpt-6.2-sol", "gpt-6", "test-model"])
+@pytest.mark.parametrize("model", ["gpt-5.4", "gpt-5.4-nano", "gpt-6-sol", "gpt-6.2-sol", "test-model"])
 def test_unverified_models_leave_reasoning_to_api_default(model) -> None:
     assert model_settings_for(model).reasoning is None
 
 
-def test_every_selectable_chat_model_has_explicit_reasoning_effort() -> None:
-    # Adding a model to the UI list must come with a verified effort entry.
+def test_every_selectable_chat_model_has_an_explicit_reasoning_entry() -> None:
+    # Adding a model to the UI list must come with a deliberate entry: a verified effort,
+    # or None while its supported efforts are still being checked against the API.
+    from meeting_agent.agents.runtime import FAST_REASONING_EFFORTS
+
     for model in CHAT_MODELS:
-        assert fast_reasoning_effort(model) is not None, model
+        assert model in FAST_REASONING_EFFORTS, model
 
 
-@pytest.mark.parametrize(("model", "effort"), [("gpt-6.1-sol", "low"), ("gpt-6-sol", "none")])
+@pytest.mark.parametrize(("model", "effort"), [("gpt-6.1-sol", "low"), ("gpt-5.4", None)])
 def test_classification_sends_model_reasoning_effort(model, effort) -> None:
     parsed = MeetingClassification(
         meeting_type=MeetingType.PROJECT,
@@ -221,3 +224,16 @@ def test_writer_reports_api_quota_without_echoing_response(classification):
         generate_report(state, runner, "test")
     assert "private detail" not in str(caught.value)
     assert len(runner.responses.calls) == 1
+
+
+def test_model_selector_offers_gpt_54_first_then_gpt_61_sol(monkeypatch) -> None:
+    from pathlib import Path
+
+    from streamlit.testing.v1 import AppTest
+
+    monkeypatch.delenv("OPENAI_CHAT_MODEL", raising=False)
+    ui = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "app.py"), default_timeout=20).run()
+    selector = next(box for box in ui.selectbox if box.label == "분석 모델")
+
+    assert list(selector.options) == ["gpt-5.4", "gpt-6.1-sol"]
+    assert selector.value == "gpt-5.4"
