@@ -333,3 +333,20 @@ def test_reviewer_keeps_its_questions_and_adds_checklist_materials(rpa_report) -
 
     assert {q.field for q in review.questions} == {"tolerance", "input_spec"}
     assert [m.description for m in review.material_requests] == ["비식별 처리한 입력 자료 샘플"]
+
+
+def test_reviewer_sees_the_questions_the_system_already_asks(rpa_report) -> None:
+    from meeting_agent.schemas import RpaReviewAction
+
+    checklist = [
+        item.model_copy(update={"status": "미확인", "detail": ""}) if item.key == "decision_rules" else item
+        for item in rpa_report.dev_checklist
+    ]
+    report = rpa_report.model_copy(update={"dev_checklist": checklist})
+    client = FakeOpenAI(TRANSCRIPT, [RpaReviewDecision(action=RpaReviewAction.APPROVE, completeness_score=90, summary="검토")])
+    review_rpa_completeness({"report": report, "transcript": TRANSCRIPT}, client, "test")
+
+    prompt = client.responses.calls[0]["prompt"]
+    asked = prompt.split("시스템이 이미 만든 질문")[1].split("기존 RPA 업무분석서")[0]
+    # The reviewer is shown the checklist question so it does not ask it again under a new field name.
+    assert '"field": "decision_rules"' in asked

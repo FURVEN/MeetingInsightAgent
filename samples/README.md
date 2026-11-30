@@ -19,6 +19,7 @@
 바로 실행할 수 있는 비식별 합성 전사문도 제공한다.
 
 - `sample_meeting_transcript.txt`: 기본 회의록 양식 확인용
+- `sample_messy_meeting_transcript.txt`: 화자 표시 없는 거친 회의 전사문. 제안과 결정의 구분, 번복된 결정(12월 15일 → 22일), 상대 기한, 화자를 알 수 없는 '제가 알아볼게요'(담당 미정), 담당자 없는 요청 확인용
 - `sample_multi_rpa_transcript.txt`: 여러 RPA 과제 분리와 Reviewer 질문 확인용
 - `materials/거래내역_샘플.xlsx`, `materials/ERP_거래조회_화면.png`: 현업 자료 보완(Material Reviewer) 확인용 가상 자료. 엑셀은 가상 거래내역, 화면은 HTML로 렌더링한 가상 ERP 조회 화면이다.
 - `sample_messy_rpa_transcript.txt`: 같은 두 과제를 음성 인식 오류(이알피, 씨에스브이), 추임새, 띄어쓰기 오류, 화자 구분 없는 질문·답변, 지시어로 거칠게 적은 전사문. 원문 해석 메모와 용어집 후보 확인용

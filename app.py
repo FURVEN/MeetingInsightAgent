@@ -25,6 +25,7 @@ from meeting_agent.dev_checklist import DONE_STATUSES
 from meeting_agent.renderer import render_rpa_task_section, rpa_overview_rows
 from meeting_agent.schemas import (
     AcceptedChange,
+    MeetingReport,
     PipelineResult,
     PipelineStatus,
     QuestionPriority,
@@ -296,11 +297,30 @@ def _show_result_summary(result: PipelineResult) -> bool:
     elif result.classification and result.report_template == ReportTemplate.MEETING:
         meeting_type = result.classification.meeting_type.value
         label = MEETING_TYPE_LABELS.get(meeting_type, meeting_type)
-        st.metric("회의 유형", label)
-        st.caption(
-            f"신뢰도 {result.classification.confidence:.0%} · {result.classification.reason}"
-        )
+        confidence = f"신뢰도 {result.classification.confidence:.0%} · {result.classification.reason}"
+        if isinstance(result.report, MeetingReport) and not result.imported_draft:
+            _show_meeting_overview(result.report)
+            st.caption(f"회의 유형 {label} · {confidence}")
+        else:
+            st.metric("회의 유형", label)
+            st.caption(confidence)
     return True
+
+
+def _show_meeting_overview(report: MeetingReport) -> None:
+    """Counts an organizer acts on right after the meeting: who owns what, and by when."""
+
+    items = report.action_items
+    no_owner = sum(item.owner == "미정" for item in items)
+    no_due = sum(item.due_date == "미정" for item in items)
+    columns = st.columns(4)
+    columns[0].metric("결정사항", len(report.decisions))
+    columns[1].metric("Action Item", len(items))
+    columns[2].metric("담당·기한 미정", f"{no_owner} · {no_due}", help="담당자 미정 건수 · 기한 미정 건수")
+    columns[3].metric("미해결 질문", len(report.open_questions))
+    if no_owner or no_due:
+        pending = [item.task for item in items if "미정" in (item.owner, item.due_date)]
+        st.warning("담당자나 기한을 정해야 하는 Action Item — " + " / ".join(pending))
 
 
 def _show_accepted_changes(changes: list[AcceptedChange]) -> None:

@@ -38,6 +38,7 @@ RPA 분석가가 인터뷰 녹음이나 전사문에서 과제별 업무분석�
 - 한 입력에서 순서대로 설명된 여러 RPA 과제 자동 분리
 - 과제별 독립 분석·검증·Reviewer 질문
 - 회의 유형 자동 분류
+- 회의록 결과 상단에 결정사항·Action Item·담당·기한 미정·미해결 질문 수와 담당·기한을 정해야 할 Action Item 표시
 - Pydantic 구조화 출력 기반 회의록 생성
 - OpenAI Agents SDK의 역할별 Agent와 Pydantic 구조화 출력
 - 코드 기반 orchestration과 최대 1회 자동 수정
@@ -127,7 +128,7 @@ OPENAI_TRANSCRIBE_MODEL=gpt-transcribe
 
 분석 모델 기본값은 `gpt-5.6-terra`이다. 화면의 모델 설정에서 `gpt-6.1-sol`도 선택할 수 있다.
 `OPENAI_CHAT_MODEL`을 두 모델 중 하나로 설정하면 화면에서 해당 모델이 먼저 선택된다.
-응답 속도를 위해 reasoning effort는 모델이 지원하는 최저값으로 고정한다. `gpt-5.6-terra`는 `none`(지원값 none·low·medium·high·xhigh·max, 지정하지 않으면 medium, 2026-11-30 확인), `gpt-6.1-sol`은 `low`다. 현업 자료 보완의 화면 읽기(VLM)도 분석 모델을 쓴다.
+응답 속도를 위해 reasoning effort는 모델이 지원하는 최저값으로 고정한다. `gpt-5.6-terra`를 `low`로 올려도 샘플 비교에서 품질은 나아지지 않고 자동 수정만 늘어, effort 대신 프롬프트와 코드 규칙으로 `gpt-6.1-sol`과의 차이를 줄였다(2026-11-30). `gpt-5.6-terra`는 `none`(지원값 none·low·medium·high·xhigh·max, 지정하지 않으면 medium, 2026-11-30 확인), `gpt-6.1-sol`은 `low`다. 현업 자료 보완의 화면 읽기(VLM)도 분석 모델을 쓴다.
 
 Notion은 사용자가 화면의 `Notion 연결` 영역에 다음 값을 직접 입력한다.
 

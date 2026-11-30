@@ -36,7 +36,8 @@ systems 등)는 인용하지 않는다.
 - RPA: process_steps.N.action, business_rules.N, exceptions.N,
   dev_checklist.<key>(status가 확인됨 또는 일부 확인인 항목, claim은 detail 그대로)
 번호는 1부터 시작하며 process_steps만 단계의 order 값을 쓴다. 미정인 값은 인용하지 않는다.
-source는 transcript 또는 제공된 보충 답변의 고유 키다. 다른 과제나 다른 답변을 인용하지 않는다.
+source는 원문(<transcript>, <task_transcript> 블록 모두)이면 transcript, 보충 답변이면 그 답변의 고유 키다.
+다른 과제나 다른 답변을 인용하지 않는다. 공통 맥락은 인용할 수 없다.
 수정 시에도 최종 보고서에 맞는 전체 citations를 다시 반환한다."""
     schema = AgentOutputSchema(output_type)
     # Keep runtime Pydantic defaults out of the strict Responses API contract.

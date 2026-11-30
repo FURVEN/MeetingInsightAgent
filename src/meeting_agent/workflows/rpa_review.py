@@ -371,6 +371,7 @@ def review_rpa_completeness(
                 report,
                 state.get("clarification_round", 0),
                 state.get("glossary"),
+                deterministic,
             ) + "\n이 과제의 기존 근거: " + str([c.model_dump() for c in state.get("citations", [])])
             + "\n기존 보충 답변: " + str(state.get("answer_sources", {}))
             + "\n이미 확인된 사실을 묻지 마세요. 질문 reason에는 답에 따라 달라질 설계 결정을 적으세요. "

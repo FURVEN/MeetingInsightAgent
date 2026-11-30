@@ -7,6 +7,7 @@ from meeting_agent.text_match import locate
 from meeting_agent.workflows.evidence import check_evidence
 from meeting_agent.schemas import (
     ActionItem,
+    normalize_action_status,
     DevChecklistItem,
     TranscriptInterpretation,
     WorkflowState,
@@ -48,7 +49,7 @@ def _normalize_action_item(item: ActionItem) -> ActionItem:
             "task": item.task.strip(),
             "owner": item.owner.strip() or "미정",
             "due_date": item.due_date.strip() or "미정",
-            "status": item.status.strip() or "예정",
+            "status": normalize_action_status(item.status),
         }
     )
 

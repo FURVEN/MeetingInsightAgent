@@ -61,26 +61,31 @@ def check_evidence(state: WorkflowState, report: GeneratedReport) -> tuple[list[
             for s, r in zip(segments, report.reports)
         ]
 
+    answers = state.get("answer_sources", {})
     items = []
     for task_id, group, excerpts, task_report in groups:
         for field, label, claim in target_fields(task_report):
             candidates = by_field.pop((task_id, field), [])
             match = None
             for citation in candidates:
-                if citation.source == "transcript":
+                if citation.source in answers:
+                    same_task = citation.source.startswith(task_id + ".") if task_id else isinstance(task_report, RpaBusinessAnalysisReport)
+                    span = locate(citation.quote, answers[citation.source])
+                    found = same_task and bool(span)
+                    source = citation.source
+                else:
+                    # Any other source names the transcript: models often write the input tag
+                    # (task_transcript) instead. The quote itself decides whether it is grounded.
                     span = locate(citation.quote, transcript)
                     # Passages of one claim may sit in different excerpts of the same task.
                     found = bool(span) and bool(locate(citation.quote, "\n".join(excerpts)))
-                else:
-                    answer = state.get("answer_sources", {}).get(citation.source, "")
-                    same_task = citation.source.startswith(task_id + ".") if task_id else isinstance(task_report, RpaBusinessAnalysisReport)
-                    span = locate(citation.quote, answer)
-                    found = same_task and bool(span)
+                    source = "transcript"
                 if found and normalized(citation.claim) == normalized(claim):
                     # Show the analyst the source exactly as written, not the model's tidied copy.
-                    match = citation.model_copy(update={"quote": span})
+                    match = citation.model_copy(update={"quote": span, "source": source})
                     break
-            display_group = label.split(" · ")[0] if isinstance(task_report, MeetingReport) else group
+            # Meeting evidence is grouped by section (결정사항, 후속 조치), not one box per item.
+            display_group = re.sub(r"\s*\d+$", "", label.split(" · ")[0]) if isinstance(task_report, MeetingReport) else group
             items.append(EvidenceItem(group=display_group, label=label, claim=claim, citation=match))
             if not match:
                 errors.append(f"{group} {field} ({claim}): 근거 확인 필요")

@@ -65,13 +65,34 @@ class MeetingClassification(BaseModel):
         return value
 
 
+ActionItemStatus = Literal["예정", "진행 중", "완료", "보류"]
+
+
+def normalize_action_status(value: object) -> ActionItemStatus:
+    """Map free-form statuses (진행 예정, 완료 예정, 담당자 미정 ...) onto the four used in reports.
+
+    Earlier work files hold such free-form values, so this runs before type validation.
+    """
+
+    text = "".join(str(value or "").split())
+    if "예정" in text or not text:
+        return "예정"
+    if "진행" in text:
+        return "진행 중"
+    if "완료" in text:
+        return "완료"
+    if "보류" in text or "중단" in text:
+        return "보류"
+    return "예정"
+
+
 class ActionItem(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     task: str = Field(min_length=1)
     owner: str = "미정"
     due_date: str = "미정"
-    status: str = "예정"
+    status: ActionItemStatus = "예정"
 
     @field_validator("task")
     @classmethod
@@ -91,9 +112,7 @@ class ActionItem(BaseModel):
     @field_validator("status", mode="before")
     @classmethod
     def normalize_status(cls, value: object) -> str:
-        if value is None or not str(value).strip():
-            return "예정"
-        return str(value).strip()
+        return normalize_action_status(value)
 
 
 class MeetingReport(BaseModel):

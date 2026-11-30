@@ -8,11 +8,11 @@ from meeting_agent.config import Settings
 from meeting_agent.integrations.notion import publish_report
 from meeting_agent.renderer import render_report_markdown
 from meeting_agent.schemas import (
-    Citation, CitedReport, MeetingReport, PipelineResult, PipelineStatus,
+    ActionItem, Citation, CitedReport, MeetingReport, PipelineResult, PipelineStatus,
     ReportTemplate, RpaBusinessAnalysisBatch,
 )
 from meeting_agent.service import run_transcript_agent
-from meeting_agent.workflows.evidence import check_evidence
+from meeting_agent.workflows.evidence import check_evidence, target_fields
 from test_notion_integration import RecordingNotion, PAGE_ID
 
 
@@ -116,3 +116,41 @@ def test_confirmed_checklist_details_need_evidence(rpa_report):
         item.model_copy(update={"status": "미확인"}) for item in rpa_report.dev_checklist
     ]})
     assert not any(f.startswith("dev_checklist.") for f, _, _ in target_fields(unconfirmed))
+
+
+def test_transcript_citation_under_the_input_tag_name_is_still_checked(rpa_report, rpa_task_batch):
+    # Models often copy the <task_transcript> tag into source; the quote decides, not the label.
+    segment = rpa_task_batch.tasks[0].model_copy(update={"source_text": "기간을 다시 확인한다.", "source_excerpts": []})
+    batch = RpaBusinessAnalysisBatch(title="검토", task_segments=[segment], reports=[rpa_report])
+    claim = rpa_report.exceptions[0]
+    rows, _ = check_evidence({
+        "transcript": segment.source_text,
+        "rpa_task_batch": rpa_task_batch.model_copy(update={"tasks": [segment]}),
+        "citations": [cite("exceptions.1", claim, "기간을 다시", "T01", "task_transcript")],
+    }, batch)
+
+    matched = next(r for r in rows if r.label.startswith("예외"))
+    assert matched.citation is not None and matched.citation.source == "transcript"
+
+
+def test_meeting_result_shows_open_owners_and_groups_evidence_by_section(report, classification):
+    # Two decisions and two action items: evidence comes in one box per section, not one per item.
+    meeting = report.model_copy(update={
+        "decisions": ["금요일까지 PoC를 완성한다.", "화요일에 검토한다."],
+        "action_items": [*report.action_items, ActionItem(task="회의록을 공유한다.")],
+    })
+    transcript = "금요일까지 PoC를 완성한다. 화요일에 검토한다. 민수는 금요일까지 화면 초안 작성. 회의록을 공유한다."
+    citations = [cite(field, claim, claim) for field, _, claim in target_fields(meeting)]
+    rows, errors = check_evidence({"transcript": transcript, "citations": citations}, meeting)
+    assert not errors and {row.group for row in rows} == {"결정사항", "후속 조치"}
+
+    result = PipelineResult(request_id="test", status=PipelineStatus.COMPLETED, classification=classification,
+                            report=meeting, evidence=rows, report_markdown=render_report_markdown(meeting))
+    ui = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "app.py"), default_timeout=20)
+    ui.session_state["pipeline_result"] = result
+    ui.run()
+    assert not ui.exception
+    metrics = {m.label: m.value for m in ui.metric}
+    assert metrics["결정사항"] == "2" and metrics["Action Item"] == "2" and metrics["담당·기한 미정"] == "1 · 1"
+    assert any("회의록을 공유한다." in w.value for w in ui.warning)
+    assert [e.label for e in ui.expander if "근거 보기" in e.label] == ["결정사항 · 근거 보기 (2건)", "후속 조치 · 근거 보기 (4건)"]

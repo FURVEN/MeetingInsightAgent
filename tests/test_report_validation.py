@@ -83,3 +83,12 @@ def test_dev_checklist_is_normalized_to_every_item_in_order() -> None:
     assert by_key["output_spec"].detail == "XLSX"  # first occurrence wins
     assert by_key["system_access"].status == "미확인"  # confirmed without detail is not confirmed
     assert by_key["notification"].status == "미확인"  # missing keys are filled in
+
+
+def test_action_item_status_is_one_of_four_values() -> None:
+    # Free-form statuses from models and earlier work files map onto the four the report uses.
+    statuses = {"진행 예정": "예정", "완료 예정": "예정", "담당자 미정": "예정", "미정": "예정", "": "예정",
+                "진행 중": "진행 중", "진행중": "진행 중", "완료": "완료", "보류": "보류"}
+    for raw, expected in statuses.items():
+        assert ActionItem(task="정리", status=raw).status == expected
+    assert ActionItem.model_json_schema()["properties"]["status"]["enum"] == ["예정", "진행 중", "완료", "보류"]
