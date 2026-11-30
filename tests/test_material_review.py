@@ -260,3 +260,28 @@ def test_analyst_applies_selected_findings_from_the_result_screen(
     assert not ui.exception
     assert [f.checklist_key for f in applied[0]] == ["input_spec"]
     assert ui.session_state["pipeline_result"].answer_sources == {"T01.input_spec.material1": "자료"}
+
+
+def test_partly_filled_items_stay_on_the_question_sheet_with_what_is_still_missing(
+    classification, rpa_task_batch, rpa_report, approved_rpa_review
+) -> None:
+    first = FakeOpenAI(rpa_task_batch.tasks[0].source_text,
+                       [classification, rpa_task_batch, rpa_report, approved_rpa_review])
+    result = run_transcript_agent(rpa_task_batch.tasks[0].source_text, settings=Settings(), agent_runner=first,
+                                  report_template=ReportTemplate.RPA_BUSINESS_ANALYSIS)
+    # The enricher applies the material but the item is still only partly known.
+    partly = rpa_report.model_copy(update={"dev_checklist": [
+        item.model_copy(update={"status": "일부 확인", "detail": "ERP 화면 메뉴 경로 확인",
+                                "missing": "엑셀 다운로드 후 저장 대화상자는 어떻게 다루나요?"})
+        if item.key == "screen_navigation" else item
+        for item in rpa_report.dev_checklist
+    ]})
+    second = FakeOpenAI(rpa_task_batch.tasks[0].source_text, [partly, approved_rpa_review])
+    updated = apply_material_findings(result, [finding(checklist_key="screen_navigation")],
+                                      settings=Settings(), agent_runner=second)
+
+    rows = {row.key: row for row in task_followups(updated, "T01")}
+    assert "answer:T01.screen_navigation.material1" in rows  # what the material showed
+    question = rows["question:screen_navigation"]  # and what is still to ask
+    assert question.text == "엑셀 다운로드 후 저장 대화상자는 어떻게 다루나요?"
+    assert question.topic == "화면·메뉴 경로"

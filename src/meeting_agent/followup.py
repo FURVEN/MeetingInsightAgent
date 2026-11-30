@@ -50,7 +50,7 @@ def task_followups(result: PipelineResult, task_id: str) -> list[Followup]:
     if review:
         for q in review.questions:
             field = task_id + "." + q.field
-            if any(k.startswith(field + ".") for k in result.answer_sources):
+            if any(k.startswith(field + ".round") for k in result.answer_sources):
                 continue
             label = "우선 질문" if field in priority and field not in result.deferred_fields else "현업 확인 필요"
             topic = (CHECKLIST_BY_KEY[q.field].label if q.field in CHECKLIST_BY_KEY

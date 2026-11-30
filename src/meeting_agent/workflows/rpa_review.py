@@ -291,7 +291,9 @@ def review_rpa_completeness(
                 )
                 for question in task_review.questions
                 if prefix + question.field not in state.get("deferred_fields", [])
-                and not any(k.startswith(prefix + question.field + ".") for k in state.get("answer_sources", {}))
+                # Only an analyst's own answer settles a question. Material answers usually fill
+                # part of an item, and the checklist re-asks what is still missing.
+                and not any(k.startswith(prefix + question.field + ".round") for k in state.get("answer_sources", {}))
             ]
             tagged_review = task_review.model_copy(
                 update={
