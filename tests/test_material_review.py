@@ -123,7 +123,30 @@ def test_tools_record_what_they_showed_and_report_progress() -> None:
     assert "표 자료가 아닙니다" in call(tools["read_table"], file_name="erp.png", sheet_name="")
 
     assert set(session.observations) == {"샘플.xlsx", "erp.png"}
+    assert progress == []  # queued, because tools run outside the UI thread
+    session.flush()
     assert any("erp.png" in line for line in progress)
+
+
+def test_tool_progress_reaches_the_ui_only_from_the_calling_thread() -> None:
+    import threading
+
+    caller = threading.get_ident()
+    shown: list[str] = []
+
+    def ui_write(message: str) -> None:
+        # Streamlit raises outside its script thread; so does this stand-in.
+        if threading.get_ident() != caller:
+            raise RuntimeError("missing ScriptRunContext")
+        shown.append(message)
+
+    session = MaterialSession({m.name: m for m in load_materials([("샘플.xlsx", workbook_bytes())])}, progress=ui_write)
+    tools = {tool.name: tool for tool in build_material_tools(session, lambda material, focus: SCREEN)}
+
+    result = call(tools["read_table"], file_name="샘플.xlsx", sheet_name="")  # the SDK runs this in a worker thread
+    assert "거래일자" in result  # the tool did not fail on the UI write
+    session.flush()
+    assert shown == ["📄 샘플.xlsx · 첫 시트 확인"]
 
 
 def test_findings_must_be_backed_by_the_tools_own_output() -> None:

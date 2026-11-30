@@ -83,13 +83,16 @@ def review_materials(
     if result.imported_draft or not isinstance(batch, RpaBusinessAnalysisBatch):
         raise ConfigurationError("과제별 RPA 분석 결과에만 자료 보완을 쓸 수 있습니다.")
     session = MaterialSession({m.name: m for m in materials}, progress=progress)
-    review = runner.run(
-        create_material_reviewer_agent(model, session, read_screen),
-        material_review_input(batch, materials),
-        MaterialReview,
-        max_turns=MATERIAL_REVIEW_MAX_TURNS,
-        hooks=TurnProgress(session),
-    )
+    try:
+        review = runner.run(
+            create_material_reviewer_agent(model, session, read_screen),
+            material_review_input(batch, materials),
+            MaterialReview,
+            max_turns=MATERIAL_REVIEW_MAX_TURNS,
+            hooks=TurnProgress(session),
+        )
+    finally:
+        session.flush()
     findings, rejected = verify_findings(review.findings, session, {s.task_id for s in batch.task_segments})
     return findings, review.notes, rejected
 

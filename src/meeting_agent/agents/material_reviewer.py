@@ -71,17 +71,28 @@ class MaterialSession:
     materials: dict[str, Material]
     progress: Progress | None = None
     observations: dict[str, list[str]] = field(default_factory=dict)
+    pending: list[str] = field(default_factory=list)
 
     def record(self, name: str, text: str) -> None:
         self.observations.setdefault(name, []).append(text)
 
     def say(self, message: str) -> None:
-        if self.progress:
-            self.progress(message)
+        # The SDK runs synchronous tools in a worker thread, where Streamlit calls fail, so
+        # tools only queue messages; the run hooks flush them on the event-loop thread.
+        self.pending.append(message)
+
+    def flush(self) -> None:
+        while self.pending:
+            message = self.pending.pop(0)
+            if self.progress:
+                try:
+                    self.progress(message)
+                except Exception as exc:  # progress display must never break the review
+                    logger.warning("material_progress_failed exception=%s", type(exc).__name__)
 
 
 class TurnProgress(RunHooks):
-    """Show each model turn, so the analyst sees the agent working through the files."""
+    """Show each model turn and tool result, so the analyst sees the agent working."""
 
     def __init__(self, session: MaterialSession) -> None:
         self.session = session
@@ -90,6 +101,10 @@ class TurnProgress(RunHooks):
     async def on_llm_start(self, context, agent, system_prompt, input_items) -> None:  # noqa: ANN001
         self.turns += 1
         self.session.say(f"🧠 {self.turns}번째 판단 — 다음에 볼 자료를 고르는 중")
+        self.session.flush()
+
+    async def on_tool_end(self, context, agent, tool, result) -> None:  # noqa: ANN001
+        self.session.flush()
 
 
 def build_material_tools(session: MaterialSession, read_screen: ScreenReader) -> list[Any]:
@@ -118,7 +133,7 @@ def build_material_tools(session: MaterialSession, read_screen: ScreenReader) ->
         material = session.materials.get(file_name)
         if not material or material.kind != "table":
             return f"표 자료가 아닙니다: {file_name}"
-        session.say(f"📄 {file_name} · {sheet_name or '첫 시트'} 읽는 중")
+        session.say(f"📄 {file_name} · {sheet_name or '첫 시트'} 확인")
         try:
             summary = table_summary(material, sheet_name)
         except InputValidationError as exc:
@@ -139,7 +154,7 @@ def build_material_tools(session: MaterialSession, read_screen: ScreenReader) ->
         material = session.materials.get(file_name)
         if not material or material.kind != "image":
             return f"화면 캡처가 아닙니다: {file_name}"
-        session.say(f"🖼 {file_name} 화면 읽는 중 · {focus}")
+        session.say(f"🖼 {file_name} 화면 확인 · {focus}")
         try:
             reading = read_screen(material, focus)
         except Exception as exc:  # a failed image call should not end the whole review
