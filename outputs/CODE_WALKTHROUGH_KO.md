@@ -220,13 +220,14 @@ self._run_config = RunConfig(
 ### 3.4 `model_settings_for` (`runtime.py:19`)
 
 ```python
-FAST_REASONING_EFFORTS = {"gpt-5.4": "none", "gpt-6.1-sol": "low", "gpt-5.6-sol": "none"}
+FAST_REASONING_EFFORTS = {"gpt-5.6-terra": "none", "gpt-5.4": "none", "gpt-6.1-sol": "low", "gpt-5.6-sol": "none"}
 ```
 
 이 작업은 구조화 추출이라 깊은 추론이 필요 없어서, 모델마다 지원하는 가장 낮은 effort로 고정한다. 빠르고 싸다. PoC 기준값이다.
 
 - 지정하지 않으면 `gpt-6.1-sol`은 `medium`으로 동작한다.
-- `gpt-5.4`는 `minimal`만 400으로 거부하고 `none`을 받는다. 지정하지 않을 때도 `none`으로 동작한다(2026-11-30 확인).
+- 기본 모델 `gpt-5.6-terra`는 `minimal`만 400으로 거부하고 `none`을 받는다. 지정하지 않으면 `medium`으로 동작하므로 `none`을 명시한다(2026-11-30 확인).
+- `gpt-5.4`(선택지에서 뺀 이전 기본값)는 `none`을 받고 지정하지 않아도 `none`이다. 검증된 값이라 표에 남겨 둔다.
 - 값이 `None`인 항목은 선택할 수 있지만 지원 effort를 아직 확인하지 않은 모델이라는 뜻이며, effort를 보내지 않는다.
 - 표의 키는 정확한 ID와 날짜 스냅샷(`gpt-5.4-2026-03-05`)에만 적용된다. `gpt-5.4-mini`·`-pro`는 다른 모델이라 따로 항목이 필요하다.
 - `gpt-6.1-sol`은 `none`·`minimal`을 HTTP 400으로 거부하므로 `low`를 쓴다(2026-11-27 API 확인).
@@ -1270,7 +1271,7 @@ app.py: 질문 폼 표시 (answers["T01.systems"] = "SAP, Outlook")
 | 환경변수 | 기본 | 의미 |
 |---|---|---|
 | `OPENAI_API_KEY` | — | 화면 입력으로 대체 가능 |
-| `OPENAI_CHAT_MODEL` | `gpt-5.4` | 분석 모델 |
+| `OPENAI_CHAT_MODEL` | `gpt-5.6-terra` | 분석 모델 |
 | `OPENAI_TRANSCRIBE_MODEL` | `gpt-transcribe` | 전사 모델 |
 | `OPENAI_TIMEOUT_SECONDS` | 120 | 호출 타임아웃 (10~600) |
 | `MAX_REPORT_RETRIES` | 1 | 자동 수정 횟수 (0~3) |

@@ -12,7 +12,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 from meeting_agent.errors import ConfigurationError
 
 
-CHAT_MODELS = ("gpt-5.4", "gpt-6.1-sol")
+CHAT_MODELS = ("gpt-5.6-terra", "gpt-6.1-sol")
 
 NOTION_PAGE_ID_PATTERN = re.compile(
     r"(?i)([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{32})"

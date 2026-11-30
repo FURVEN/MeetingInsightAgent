@@ -121,13 +121,13 @@ Copy-Item .env.example .env
 기본 모델은 다음과 같으며 UI 또는 `.env`에서 변경할 수 있다.
 
 ```text
-OPENAI_CHAT_MODEL=gpt-5.4
+OPENAI_CHAT_MODEL=gpt-5.6-terra
 OPENAI_TRANSCRIBE_MODEL=gpt-transcribe
 ```
 
-분석 모델 기본값은 `gpt-5.4`이다. 화면의 모델 설정에서 `gpt-6.1-sol`도 선택할 수 있다.
+분석 모델 기본값은 `gpt-5.6-terra`이다. 화면의 모델 설정에서 `gpt-6.1-sol`도 선택할 수 있다.
 `OPENAI_CHAT_MODEL`을 두 모델 중 하나로 설정하면 화면에서 해당 모델이 먼저 선택된다.
-응답 속도를 위해 reasoning effort는 모델이 지원하는 최저값으로 고정한다. `gpt-5.4`는 `none`(지원값 none·low·medium·high·xhigh, 2026-11-30 확인), `gpt-6.1-sol`은 `low`다.
+응답 속도를 위해 reasoning effort는 모델이 지원하는 최저값으로 고정한다. `gpt-5.6-terra`는 `none`(지원값 none·low·medium·high·xhigh·max, 지정하지 않으면 medium, 2026-11-30 확인), `gpt-6.1-sol`은 `low`다. 현업 자료 보완의 화면 읽기(VLM)도 분석 모델을 쓴다.
 
 Notion은 사용자가 화면의 `Notion 연결` 영역에 다음 값을 직접 입력한다.
 

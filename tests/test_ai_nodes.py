@@ -82,13 +82,14 @@ def test_tracing_runs_only_when_sdk_can_export(monkeypatch, env_key, disabled) -
 
 
 def test_latest_gpt_model_is_the_default() -> None:
-    assert Settings(_env_file=None).openai_chat_model == "gpt-5.4"
-    assert CHAT_MODELS == ("gpt-5.4", "gpt-6.1-sol")
+    assert Settings(_env_file=None).openai_chat_model == "gpt-5.6-terra"
+    assert CHAT_MODELS == ("gpt-5.6-terra", "gpt-6.1-sol")
 
 
 @pytest.mark.parametrize(
     ("model", "effort"),
     [
+        ("gpt-5.6-terra", "none"),  # rejects "minimal"; would default to "medium"
         ("gpt-5.4", "none"),  # rejects "minimal" with HTTP 400; "none" is also its default
         ("gpt-5.4-2026-03-05", "none"),  # a dated snapshot of the same model
         ("gpt-6.1-sol", "low"),  # rejects "none"/"minimal" with HTTP 400
@@ -100,7 +101,7 @@ def test_known_models_use_fastest_supported_reasoning_effort(model, effort) -> N
     assert model_settings_for(model).reasoning.effort == effort
 
 
-@pytest.mark.parametrize("model", ["gpt-5.4-nano", "gpt-5.4-pro", "gpt-5.6-luna", "gpt-6-sol", "gpt-6.2-sol", "test-model"])
+@pytest.mark.parametrize("model", ["gpt-5.4-nano", "gpt-5.4-pro", "gpt-5.6-luna", "gpt-6.1-terra", "gpt-6-sol", "test-model"])
 def test_unverified_models_leave_reasoning_to_api_default(model) -> None:
     assert model_settings_for(model).reasoning is None
 
@@ -114,7 +115,7 @@ def test_every_selectable_chat_model_has_an_explicit_reasoning_entry() -> None:
         assert model in FAST_REASONING_EFFORTS, model
 
 
-@pytest.mark.parametrize(("model", "effort"), [("gpt-6.1-sol", "low"), ("gpt-5.4", "none")])
+@pytest.mark.parametrize(("model", "effort"), [("gpt-6.1-sol", "low"), ("gpt-5.6-terra", "none")])
 def test_classification_sends_model_reasoning_effort(model, effort) -> None:
     parsed = MeetingClassification(
         meeting_type=MeetingType.PROJECT,
@@ -228,7 +229,7 @@ def test_writer_reports_api_quota_without_echoing_response(classification):
     assert len(runner.responses.calls) == 1
 
 
-def test_model_selector_offers_gpt_54_first_then_gpt_61_sol(monkeypatch) -> None:
+def test_model_selector_offers_gpt_56_terra_first_then_gpt_61_sol(monkeypatch) -> None:
     from pathlib import Path
 
     from streamlit.testing.v1 import AppTest
@@ -237,5 +238,5 @@ def test_model_selector_offers_gpt_54_first_then_gpt_61_sol(monkeypatch) -> None
     ui = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "app.py"), default_timeout=20).run()
     selector = next(box for box in ui.selectbox if box.label == "분석 모델")
 
-    assert list(selector.options) == ["gpt-5.4", "gpt-6.1-sol"]
-    assert selector.value == "gpt-5.4"
+    assert list(selector.options) == ["gpt-5.6-terra", "gpt-6.1-sol"]
+    assert selector.value == "gpt-5.6-terra"
