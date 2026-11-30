@@ -220,13 +220,15 @@ self._run_config = RunConfig(
 ### 3.4 `model_settings_for` (`runtime.py:19`)
 
 ```python
-FAST_REASONING_EFFORTS = {"gpt-5.4": None, "gpt-6.1-sol": "low", "gpt-5.6": "none"}
+FAST_REASONING_EFFORTS = {"gpt-5.4": "none", "gpt-6.1-sol": "low", "gpt-5.6-sol": "none"}
 ```
 
 이 작업은 구조화 추출이라 깊은 추론이 필요 없어서, 모델마다 지원하는 가장 낮은 effort로 고정한다. 빠르고 싸다. PoC 기준값이다.
 
 - 지정하지 않으면 `gpt-6.1-sol`은 `medium`으로 동작한다.
-- 값이 `None`인 `gpt-5.4`는 선택할 수 있지만 지원 effort를 아직 API로 확인하지 않은 모델이다. 지원하지 않는 값을 보내 모든 호출이 400으로 실패하지 않도록 effort를 보내지 않는다.
+- `gpt-5.4`는 `minimal`만 400으로 거부하고 `none`을 받는다. 지정하지 않을 때도 `none`으로 동작한다(2026-11-30 확인).
+- 값이 `None`인 항목은 선택할 수 있지만 지원 effort를 아직 확인하지 않은 모델이라는 뜻이며, effort를 보내지 않는다.
+- 표의 키는 정확한 ID와 날짜 스냅샷(`gpt-5.4-2026-03-05`)에만 적용된다. `gpt-5.4-mini`·`-pro`는 다른 모델이라 따로 항목이 필요하다.
 - `gpt-6.1-sol`은 `none`·`minimal`을 HTTP 400으로 거부하므로 `low`를 쓴다(2026-11-27 API 확인).
 - 표에 없는 모델은 reasoning 값을 보내지 않고 API 기본값에 맡긴다. 지원 여부를 확인하지 않은 값을 보내 400이 나는 것을 막기 위해서다.
 - 화면 선택 모델(`CHAT_MODELS`)을 추가할 때는 이 표에도 항목(검증된 값 또는 검증 대기 `None`)을 넣어야 하며, `tests/test_ai_nodes.py`가 이를 검사한다.

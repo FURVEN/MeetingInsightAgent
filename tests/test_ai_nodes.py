@@ -89,6 +89,8 @@ def test_latest_gpt_model_is_the_default() -> None:
 @pytest.mark.parametrize(
     ("model", "effort"),
     [
+        ("gpt-5.4", "none"),  # rejects "minimal" with HTTP 400; "none" is also its default
+        ("gpt-5.4-2026-03-05", "none"),  # a dated snapshot of the same model
         ("gpt-6.1-sol", "low"),  # rejects "none"/"minimal" with HTTP 400
         (" GPT-6.1-SOL ", "low"),
         ("gpt-5.6-sol", "none"),
@@ -98,7 +100,7 @@ def test_known_models_use_fastest_supported_reasoning_effort(model, effort) -> N
     assert model_settings_for(model).reasoning.effort == effort
 
 
-@pytest.mark.parametrize("model", ["gpt-5.4", "gpt-5.4-nano", "gpt-6-sol", "gpt-6.2-sol", "test-model"])
+@pytest.mark.parametrize("model", ["gpt-5.4-nano", "gpt-5.4-pro", "gpt-5.6-luna", "gpt-6-sol", "gpt-6.2-sol", "test-model"])
 def test_unverified_models_leave_reasoning_to_api_default(model) -> None:
     assert model_settings_for(model).reasoning is None
 
@@ -112,7 +114,7 @@ def test_every_selectable_chat_model_has_an_explicit_reasoning_entry() -> None:
         assert model in FAST_REASONING_EFFORTS, model
 
 
-@pytest.mark.parametrize(("model", "effort"), [("gpt-6.1-sol", "low"), ("gpt-5.4", None)])
+@pytest.mark.parametrize(("model", "effort"), [("gpt-6.1-sol", "low"), ("gpt-5.4", "none")])
 def test_classification_sends_model_reasoning_effort(model, effort) -> None:
     parsed = MeetingClassification(
         meeting_type=MeetingType.PROJECT,
